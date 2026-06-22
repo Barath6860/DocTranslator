@@ -285,7 +285,7 @@ deep-translator
 python-docx
 openpyxl
 requests
-PyPDF2
+pypdf
 ```
 
 ### AFTER (MySQL)
@@ -296,7 +296,7 @@ deep-translator
 python-docx
 openpyxl
 requests
-PyPDF2
+pypdf
 pymysql
 ```
 

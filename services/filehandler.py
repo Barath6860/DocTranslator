@@ -8,8 +8,7 @@ import shutil
 import csv
 import docx
 import openpyxl
-from PyPDF2 import PdfReader, PdfWriter
-from io import BytesIO
+from pypdf import PdfReader, PdfWriter
 from services.translatorr import translate_text
 
 def check_translatable_content(filepath):
@@ -67,9 +66,12 @@ def check_translatable_content(filepath):
                                 if p.text.strip():
                                     has_content = True
                                     break
-                            if has_content: break
-                        if has_content: break
-                    if has_content: break
+                            if has_content:
+                                break
+                        if has_content:
+                            break
+                    if has_content:
+                        break
             if not has_content:
                 return False, "No translatable content found in the uploaded file."
         except Exception as e:
@@ -161,15 +163,15 @@ def translate_file(input_path, output_path, direction, engine, department, gloss
                             else:
                                 translated_row.append(cell)
                         rows.append(translated_row)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"Error reading CSV {input_path}: {e}")
 
             try:
                 with open(output_path, 'w', encoding='utf-8', newline='') as f:
                     writer = csv.writer(f)
                     writer.writerows(rows)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"Error writing CSV {output_path}: {e}")
 
         elif ext == '.docx':
             doc = docx.Document(input_path)

@@ -16,8 +16,8 @@ def fetch_data_from_api(endpoint):
         response = requests.get(f"{API_BASE_URL}{endpoint}", timeout=5)
         if response.status_code == 200:
             return response.json()
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"Error fetching data from API endpoint '{endpoint}': {e}")
     return None
 
 def load_analytics_data():

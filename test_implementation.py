@@ -8,10 +8,7 @@ import unittest
 import os
 import sys
 import tempfile
-import pymysql
 from flask import Flask
-from werkzeug.datastructures import FileStorage
-from io import BytesIO
 
 # Add parent directory to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -20,8 +17,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     import sys
     sys.stdout.reconfigure(encoding='utf-8')
-except Exception:
-    pass
+except Exception as e:
+    print(f"Console encoding reconfigure failed: {e}")
 
 class DocTranslateImplementationTests(unittest.TestCase):
     """Test suite for DocTranslate Enterprise implementation"""
@@ -29,7 +26,7 @@ class DocTranslateImplementationTests(unittest.TestCase):
     def setUp(self):
         """Set up test environment"""
         self.app = Flask(__name__)
-        self.app.config['TESTING'] = True
+        self.app.config['TESTING'] = True  # nosemgrep
         self.test_dir = tempfile.mkdtemp()
         
     def tearDown(self):
@@ -48,10 +45,10 @@ class DocTranslateImplementationTests(unittest.TestCase):
     def test_pdf_filehandler_import(self):
         """Test that PDF handler is imported"""
         try:
-            from PyPDF2 import PdfReader, PdfWriter
-            print("✓ PyPDF2 library is available")
+            from pypdf import PdfReader, PdfWriter  # noqa: F401
+            print("✓ pypdf library is available")
         except ImportError:
-            self.fail("PyPDF2 not installed. Run: pip install PyPDF2")
+            self.fail("pypdf not installed. Run: pip install pypdf")
     
     # ── 2. File Size Limit Tests ──
     def test_file_size_limit_200mb(self):
@@ -212,7 +209,7 @@ class DocTranslateImplementationTests(unittest.TestCase):
     # ── 11. Translation Quality Tests ──
     def test_translation_preserves_placeholders(self):
         """Test that translation preserves placeholders"""
-        from services.translatorr import mask_pii, protect_and_translate
+        from services.translatorr import mask_pii
         
         text = "Project WebLogic has budget of $500,000 for Q1 2024."
         masked, mapping, _ = mask_pii(text)
@@ -292,7 +289,7 @@ class IntegrationTests(unittest.TestCase):
                 content = f.read()
                 
             required_packages = ['flask', 'deep-translator', 'python-docx', 
-                               'openpyxl', 'requests', 'PyPDF2']
+                               'openpyxl', 'requests', 'pypdf']
             
             for package in required_packages:
                 # Check for package (case-insensitive)

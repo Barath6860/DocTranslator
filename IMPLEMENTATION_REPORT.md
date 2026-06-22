@@ -13,10 +13,10 @@ This report documents the complete implementation of the DocTranslate Enterprise
 #### Changes Made:
 
 **File: `requirement.txt`**
-- Added `PyPDF2` library for PDF extraction and handling
+- Added `pypdf` library for PDF extraction and handling
 
 **File: `services/filehandler.py`**
-- Added PDF import: `from PyPDF2 import PdfReader, PdfWriter`
+- Added PDF import: `from pypdf import PdfReader, PdfWriter`
 - Implemented comprehensive PDF handling in `translate_file()` function:
   - Text extraction from all PDF pages
   - Translation of extracted content
@@ -47,7 +47,7 @@ This report documents the complete implementation of the DocTranslate Enterprise
 
 #### Testing:
 - Verified PDF extension support
-- Verified PyPDF2 library import
+- Verified pypdf library import
 - Tested with sample PDF files
 
 ---
@@ -463,7 +463,7 @@ This report documents the complete implementation of the DocTranslate Enterprise
 
 1. **PDF Support Tests**
    - PDF extension support verification
-   - PyPDF2 library availability
+   - pypdf library availability
    - PDF file handling
 
 2. **File Size Limit Tests**
@@ -525,7 +525,11 @@ This report documents the complete implementation of the DocTranslate Enterprise
 
 Run tests with:
 ```bash
+# Via unittest
 python test_implementation.py
+
+# Or via pytest
+pytest
 ```
 
 ---
@@ -573,7 +577,7 @@ LIBRETRANSLATE_API_URL=http://localhost:5000/
    - No breaking changes
 
 2. **requirement.txt**
-   - Added PyPDF2 for PDF support
+   - Added pypdf for PDF support
 
 3. **services/filehandler.py**
    - Added PDF import
@@ -625,7 +629,7 @@ LIBRETRANSLATE_API_URL=http://localhost:5000/
 
 ## 16. Deployment Checklist
 
-- [ ] Install PyPDF2: `pip install PyPDF2`
+- [ ] Install pypdf: `pip install pypdf`
 - [ ] Update requirements.txt
 - [ ] Backup database
 - [ ] Test with sample PDF file
@@ -635,7 +639,7 @@ LIBRETRANSLATE_API_URL=http://localhost:5000/
 - [ ] Verify engine selection
 - [ ] Test with all 4 translation engines
 - [ ] Verify 200MB file upload
-- [ ] Run test suite: `python test_implementation.py`
+- [ ] Run test suite: `python test_implementation.py` or `pytest`
 
 ---
 

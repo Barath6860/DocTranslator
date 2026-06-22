@@ -269,7 +269,7 @@ deep-translator
 python-docx
 openpyxl
 requests
-PyPDF2
+pypdf
 pymysql
 ```
 

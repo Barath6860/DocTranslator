@@ -18,14 +18,14 @@
 - **Changes:** Added PDF support, updated file size limits, added XLS support
 
 #### `requirement.txt`
-- **Added:** `PyPDF2` library
+- **Added:** `pypdf` library
 - **Purpose:** PDF extraction and manipulation
 - **Changes:** Single line addition
 
 ### 2. Backend Services
 
 #### `services/filehandler.py`
-- **Lines 10-11:** Added PDF imports `from PyPDF2 import PdfReader, PdfWriter`
+- **Lines 10-11:** Added PDF imports `from pypdf import PdfReader, PdfWriter`
 - **Lines 127-158:** Added complete PDF handling section
   - Text extraction from all pages
   - Translation of extracted text
@@ -259,7 +259,11 @@ pip install -r requirement.txt
 
 ### 2. Verify Installation
 ```bash
+# Run via unittest
 python test_implementation.py
+
+# Or run via pytest
+pytest
 ```
 
 ### 3. Environment Setup
@@ -336,7 +340,7 @@ translatorrr/
 
 ## 🧪 Testing Results
 
-Run: `python test_implementation.py`
+Run: `python test_implementation.py` or `pytest`
 
 Expected output:
 ```
@@ -424,7 +428,7 @@ Errors: 0
 
 For issues or questions:
 1. Check `IMPLEMENTATION_REPORT.md` for detailed info
-2. Review test results: `python test_implementation.py`
+2. Review test results: `python test_implementation.py` or `pytest`
 3. Check logs in application output
 4. Verify environment variables in `.env`
 

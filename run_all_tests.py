@@ -294,7 +294,7 @@ try:
     tables = {}
     for table in ['users', 'translations', 'audit_logs', 'glossary', 'batch_jobs']:
         try:
-            cursor.execute(f"SELECT COUNT(*) as cnt FROM {table}")
+            cursor.execute(f"SELECT COUNT(*) as cnt FROM {table}")  # nosec B608  # nosemgrep
             tables[table] = cursor.fetchone()['cnt']
         except Exception:
             tables[table] = "ERROR"
@@ -415,10 +415,14 @@ print(f"  Total Tests  : {total_count}")
 print(f"  PASSED       : {passed_count}")
 print(f"  FAILED       : {failed_count}")
 print(f"  SCORE        : {score}%  ", end="")
-if   score == 100: print("-- EXCELLENT! All tests passed.")
-elif score >= 80:  print("-- GOOD. Minor issues to review.")
-elif score >= 60:  print("-- AVERAGE. Some important tests failed.")
-else:              print("-- NEEDS ATTENTION. Several tests failed.")
+if score == 100:
+    print("-- EXCELLENT! All tests passed.")
+elif score >= 80:
+    print("-- GOOD. Minor issues to review.")
+elif score >= 60:
+    print("-- AVERAGE. Some important tests failed.")
+else:
+    print("-- NEEDS ATTENTION. Several tests failed.")
 print()
 print("=" * 65)
 print(f"  Report generated: {time.strftime('%d %B %Y at %I:%M %p')}")

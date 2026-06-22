@@ -16,10 +16,10 @@ All 10 requirements successfully implemented. No breaking changes. Production re
     └─ Updated: Error messages for new formats
 
 ✏️  requirement.txt
-    └─ Added: PyPDF2
+    └─ Added: pypdf
 
 ✏️  services/filehandler.py
-    ├─ Added: PDF imports (PyPDF2)
+    ├─ Added: PDF imports (pypdf)
     └─ Added: PDF translation handler (32 lines)
 
 ✏️  templates/upload.html
@@ -40,7 +40,7 @@ All 10 requirements successfully implemented. No breaking changes. Production re
 📄  test_implementation.py
     ├─ 28 comprehensive test cases
     ├─ Covers all 10 features
-    └─ Ready to run: python test_implementation.py
+    └─ Ready to run: python test_implementation.py OR pytest
 
 📄  IMPLEMENTATION_REPORT.md
     ├─ 20 sections of detailed docs
@@ -169,7 +169,11 @@ pip install -r requirement.txt
 
 ### 2. Run Tests
 ```bash
+# Run via python unittest
 python test_implementation.py
+
+# Or run via pytest
+pytest
 ```
 
 ### 3. Start Application
@@ -250,7 +254,7 @@ http://127.0.0.1:8082
 
 ### Want to deploy it?
 1. Install dependencies: `pip install -r requirement.txt`
-2. Run tests: `python test_implementation.py`
+2. Run tests: `python test_implementation.py` or `pytest`
 3. Set environment variables (see IMPLEMENTATION_REPORT.md)
 4. Start app: `python app.py`
 

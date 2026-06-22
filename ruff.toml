@@ -1,0 +1,7 @@
+# Ruff configuration file
+
+[lint]
+# Ignore rules that don't apply to our runtime bootstrap architecture
+ignore = [
+    "E402"  # Module level import not at top of file (needed for early load_dotenv() and console encoding setups)
+]

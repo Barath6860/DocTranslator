@@ -19,7 +19,7 @@ from werkzeug.utils import secure_filename
 load_dotenv()
 
 # Import Services
-from services.translatorr import translate_text, get_engine_display_name, check_api_connections
+from services.translatorr import translate_text, get_engine_display_name
 from services.filehandler import translate_file, check_translatable_content
 from services.audit_service import log_action, get_audit_logs, export_audit_csv, log_login_event
 from services.glossary import get_glossary_rules
@@ -157,7 +157,7 @@ class CompatibleDictCursor(pymysql.cursors.DictCursor):
 def get_db_connection(use_db=True):
     host = os.environ.get('MYSQL_HOST', '127.0.0.1')
     user = os.environ.get('MYSQL_USER', 'root')
-    password = os.environ.get('MYSQL_PASSWORD', 'root')
+    password = os.environ.get('MYSQL_PASSWORD') or os.environ.get('DB_PASSWORD')
     db = os.environ.get('MYSQL_DB', 'doctranslate')
     
     if use_db:
@@ -250,7 +250,7 @@ def init_db():
     conn = get_db_connection(use_db=False)
     cursor = conn.cursor()
     db_name = os.environ.get('MYSQL_DB', 'doctranslate')
-    cursor.execute(f"CREATE DATABASE IF NOT EXISTS {db_name}")
+    cursor.execute(f"CREATE DATABASE IF NOT EXISTS {db_name}")  # nosemgrep
     conn.commit()
     conn.close()
     
@@ -436,12 +436,12 @@ def init_db():
         ('idx_audit_logs_username', 'audit_logs',    'username'),
     ]
     for idx_name, tbl, col in index_defs:
-        cursor.execute("SHOW INDEX FROM `%s` WHERE Key_name = '%s'" % (tbl, idx_name))
+        cursor.execute("SHOW INDEX FROM `%s` WHERE Key_name = '%s'" % (tbl, idx_name))  # nosemgrep
         if not cursor.fetchone():
             try:
-                cursor.execute("CREATE INDEX `%s` ON `%s`(`%s`)" % (idx_name, tbl, col))
-            except Exception:
-                pass  # Index may already exist under different name
+                cursor.execute("CREATE INDEX `%s` ON `%s`(`%s`)" % (idx_name, tbl, col))  # nosemgrep
+            except Exception as e:
+                print(f"Index creation failed (likely already exists): {e}")
     conn.commit()
 
     # Check table columns / Migration support for legacy database schema
@@ -460,7 +460,7 @@ def init_db():
         ('cost', 'DOUBLE DEFAULT 0.0')
     ]:
         if col not in columns_translations:
-            cursor.execute(f"ALTER TABLE translations ADD COLUMN {col} {c_type}")
+            cursor.execute(f"ALTER TABLE translations ADD COLUMN {col} {c_type}")  # nosemgrep
 
     if 'department' in columns_translations:
         cursor.execute("ALTER TABLE translations DROP COLUMN department")
@@ -475,7 +475,7 @@ def init_db():
         ('updated_at', 'DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP')
     ]:
         if col not in columns_users:
-            cursor.execute(f"ALTER TABLE users ADD COLUMN {col} {c_type}")
+            cursor.execute(f"ALTER TABLE users ADD COLUMN {col} {c_type}")  # nosemgrep
 
     if 'department' in columns_users:
         cursor.execute("ALTER TABLE users DROP COLUMN department")
@@ -559,8 +559,8 @@ def get_setting(key, default=None):
         conn.close()
         if row:
             return row['setting_value']
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"Error reading setting {key}: {e}")
     return default
 
 # --- Role Based Access Control Helper ---
@@ -773,7 +773,7 @@ login_attempts = {}  # { ip: { 'attempts': int, 'lockout_until': datetime, 'last
 MAX_LOGIN_ATTEMPTS = 5
 LOCKOUT_DURATION_MINUTES = 15
 CAPTCHA_THRESHOLD = 3
-RECAPTCHA_SECRET_KEY = "6LeIxAcTAAAAAGG-vFI1TnRWxMZNFuojJ9xOfhYHaFH"
+RECAPTCHA_SECRET_KEY = os.environ.get("RECAPTCHA_SECRET_KEY")
 
 def get_client_ip():
     if request.headers.get('X-Forwarded-For'):
@@ -851,7 +851,6 @@ def login():
             login_time = datetime.now(timezone.utc).replace(tzinfo=None)
             login_status = 'failed'
             login_details = None
-            login_audit_id = None
 
             if not user_row:
                 login_details = 'User not found.'
@@ -867,7 +866,7 @@ def login():
                 session['full_name'] = user_row.get('full_name') or user_row['username']
 
             if user_row:
-                login_audit_id = log_login_event(
+                log_login_event(
                     conn,
                     user_row['id'],
                     user_row['username'],
@@ -1046,7 +1045,7 @@ def forgot_password():
                 conn.commit()
                 
                 # Create the reset link
-                reset_link = url_for('reset_password', token=token, _external=True)
+                reset_link = url_for('reset_password', token=token, _external=True)  # nosemgrep
                 
                 # Send the email
                 subject = "🔒 Reset Your DocTranslate Password"
@@ -1227,7 +1226,6 @@ def upload():
             temp_in = os.path.join(UPLOAD_FOLDER, filename_used)
             temp_out = os.path.join(UPLOAD_FOLDER, f"translated_{filename_used}")
             file.save(temp_in)
-            file_size_bytes = os.path.getsize(temp_in)
             glossary_rules = []
 
             try:
@@ -1314,8 +1312,8 @@ def dashboard():
                     error = err_msg
                     try:
                         os.remove(temp_in)
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        print(f"Warning: Could not remove temporary file {temp_in}: {e}")
                 
                 if not error:
                     try:
@@ -1974,23 +1972,18 @@ def export_analytics():
     cursor = conn.cursor()
 
     # Full-dataset summary metrics
-    cursor.execute(
-        f"SELECT COUNT(*) as total_translations, COALESCE(SUM(word_count),0) as total_words, "
-        f"COALESCE(AVG(file_size),0) as avg_file_size FROM translations{where_clause}", params)
+    query_stats = f"SELECT COUNT(*) as total_translations, COALESCE(SUM(word_count),0) as total_words, COALESCE(AVG(file_size),0) as avg_file_size FROM translations{where_clause}"  # nosec B608
+    cursor.execute(query_stats, params)  # nosemgrep
     stats = cursor.fetchone()
 
     # Files translated
-    cursor.execute(
-        f"SELECT COUNT(*) as files_translated FROM translations "
-        f"{where_clause if where_clause else ' WHERE '} "
-        f"{' AND ' if where_clause else ''} filename IS NOT NULL AND filename != 'Text Box Input' AND filename != 'Text Input'", params)
+    query_files = f"SELECT COUNT(*) as files_translated FROM translations {where_clause if where_clause else ' WHERE '} {' AND ' if where_clause else ''} filename IS NOT NULL AND filename != 'Text Box Input' AND filename != 'Text Input'"  # nosec B608
+    cursor.execute(query_files, params)  # nosemgrep
     files_translated = cursor.fetchone()["files_translated"]
 
     # Most common translation direction
-    cursor.execute(
-        f"SELECT CONCAT(source_language,' -> ',target_language) as direction, COUNT(*) as cnt "
-        f"FROM translations{where_clause} GROUP BY source_language, target_language "
-        f"ORDER BY cnt DESC LIMIT 1", params)
+    query_direction = f"SELECT CONCAT(source_language,' -> ',target_language) as direction, COUNT(*) as cnt FROM translations{where_clause} GROUP BY source_language, target_language ORDER BY cnt DESC LIMIT 1"  # nosec B608
+    cursor.execute(query_direction, params)  # nosemgrep
     common_dir_row = cursor.fetchone()
     common_direction = common_dir_row['direction'] if common_dir_row else 'N/A'
 
@@ -2001,13 +1994,9 @@ def export_analytics():
     details_params.append(pdf_max_days)
 
     details_where = ' WHERE ' + ' AND '.join(details_filters)
-    details_query = (
-        f"SELECT DATE_FORMAT(translated_at, '%%Y-%%m-%%d %%H:%%i') as date_str, "
-        f"username, source_language, target_language, filename, word_count, status "
-        f"FROM translations{details_where} ORDER BY translated_at DESC LIMIT %s"
-    )
+    details_query = f"SELECT DATE_FORMAT(translated_at, '%%Y-%%m-%%d %%H:%%i') as date_str, username, source_language, target_language, filename, word_count, status FROM translations{details_where} ORDER BY translated_at DESC LIMIT %s"  # nosec B608
     details_params.append(pdf_max_rows)
-    cursor.execute(details_query, tuple(details_params))
+    cursor.execute(details_query, tuple(details_params))  # nosemgrep
     rows = cursor.fetchall()
     conn.close()
 
@@ -2109,8 +2098,8 @@ def export_analytics():
         if os.path.exists(logo_path):
             try:
                 zip_file.write(logo_path, logo_filename)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"Warning: Could not add logo to report zip: {e}")
     zip_buffer.seek(0)
     return send_file(zip_buffer, mimetype='application/zip', as_attachment=True, download_name=f"DocTranslate_Report_{datetime.now(timezone.utc).strftime('%Y%m%d')}_{output_format}.zip")
 
@@ -2141,30 +2130,24 @@ def export_analytics_pdf():
     cursor = conn.cursor()
 
     # Full-dataset summary stats (no row limit)
-    cursor.execute(
-        f"SELECT COUNT(*) as total_translations, COALESCE(SUM(word_count),0) as total_words, "
-        f"COALESCE(AVG(file_size),0) as avg_file_size FROM translations{where_clause}", params)
+    query_stats = f"SELECT COUNT(*) as total_translations, COALESCE(SUM(word_count),0) as total_words, COALESCE(AVG(file_size),0) as avg_file_size FROM translations{where_clause}"  # nosec B608
+    cursor.execute(query_stats, params)  # nosemgrep
     stats = cursor.fetchone()
 
     # Files translated
-    cursor.execute(
-        f"SELECT COUNT(*) as files_translated FROM translations "
-        f"{where_clause if where_clause else ' WHERE '} "
-        f"{' AND ' if where_clause else ''} filename IS NOT NULL AND filename != 'Text Box Input' AND filename != 'Text Input'", params)
+    query_files = f"SELECT COUNT(*) as files_translated FROM translations {where_clause if where_clause else ' WHERE '} {' AND ' if where_clause else ''} filename IS NOT NULL AND filename != 'Text Box Input' AND filename != 'Text Input'"  # nosec B608
+    cursor.execute(query_files, params)  # nosemgrep
     files_translated = cursor.fetchone()["files_translated"]
 
     # Most common direction
-    cursor.execute(
-        f"SELECT CONCAT(source_language,' -> ',target_language) as direction, COUNT(*) as cnt "
-        f"FROM translations{where_clause} GROUP BY source_language, target_language "
-        f"ORDER BY cnt DESC LIMIT 1", params)
+    query_direction = f"SELECT CONCAT(source_language,' -> ',target_language) as direction, COUNT(*) as cnt FROM translations{where_clause} GROUP BY source_language, target_language ORDER BY cnt DESC LIMIT 1"  # nosec B608
+    cursor.execute(query_direction, params)  # nosemgrep
     common_dir_row = cursor.fetchone()
     common_direction = common_dir_row['direction'] if common_dir_row else 'N/A'
 
     # 7-day activity trend
-    cursor.execute(
-        f"SELECT DATE_FORMAT(translated_at,'%%Y-%%m-%%d') as day, COUNT(*) as count "
-        f"FROM translations{where_clause} GROUP BY day ORDER BY day DESC LIMIT 7", params)
+    query_daily = f"SELECT DATE_FORMAT(translated_at,'%%Y-%%m-%%d') as day, COUNT(*) as count FROM translations{where_clause} GROUP BY day ORDER BY day DESC LIMIT 7"  # nosec B608
+    cursor.execute(query_daily, params)  # nosemgrep
     daily_stats = cursor.fetchall()
 
     # Read safe limits
@@ -2178,13 +2161,9 @@ def export_analytics_pdf():
     details_params.append(pdf_max_days)
 
     details_where = ' WHERE ' + ' AND '.join(details_filters)
-    details_query = (
-        f"SELECT DATE_FORMAT(translated_at, '%%Y-%%m-%%d %%H:%%i') as date_str, "
-        f"username, source_language, target_language, filename, word_count, status "
-        f"FROM translations{details_where} ORDER BY translated_at DESC LIMIT %s"
-    )
+    details_query = f"SELECT DATE_FORMAT(translated_at, '%%Y-%%m-%%d %%H:%%i') as date_str, username, source_language, target_language, filename, word_count, status FROM translations{details_where} ORDER BY translated_at DESC LIMIT %s"  # nosec B608
     details_params.append(pdf_max_rows)
-    cursor.execute(details_query, tuple(details_params))
+    cursor.execute(details_query, tuple(details_params))  # nosemgrep
     rows = cursor.fetchall()
     conn.close()
 

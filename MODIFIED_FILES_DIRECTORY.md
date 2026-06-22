@@ -26,7 +26,7 @@
 - **Path:** `c:\Users\barathraj.sp\Downloads\translatorrr\translatorrr\requirement.txt`
 - **Status:** ✅ MODIFIED
 - **Changes:**
-  - Added `PyPDF2` dependency
+  - Added `pypdf` dependency
 - **Purpose:** Enable PDF file handling
 
 ---
@@ -37,7 +37,7 @@
 - **Path:** `c:\Users\barathraj.sp\Downloads\translatorrr\translatorrr\services\filehandler.py`
 - **Status:** ✅ MODIFIED
 - **Changes:**
-  - Lines 10-11: Added PDF imports (`PyPDF2.PdfReader`, `PyPDF2.PdfWriter`)
+  - Lines 10-11: Added PDF imports (`pypdf.PdfReader`, `pypdf.PdfWriter`)
   - Lines 127-158: Added complete PDF translation handler
     - Text extraction from all PDF pages
     - Translation pipeline integration
@@ -154,7 +154,7 @@
 ## 📊 Files Modified by Category
 
 ### Configuration Files (1)
-- `requirement.txt` - Added PyPDF2 dependency
+- `requirement.txt` - Added pypdf dependency
 
 ### Core Application (1)
 - `app.py` - Added PDF support, updated file limits
@@ -185,7 +185,7 @@
 ### Change 1: PDF Library Support
 - **File:** `requirement.txt`
 - **Type:** Addition
-- **Details:** Added PyPDF2 library
+- **Details:** Added pypdf library
 - **Line:** 7
 
 ### Change 2: File Size Constants
@@ -209,7 +209,7 @@
 ### Change 5: PDF Handler Import
 - **File:** `services/filehandler.py`
 - **Type:** Addition
-- **Details:** Added PyPDF2 imports for PDF handling
+- **Details:** Added pypdf imports for PDF handling
 - **Lines:** 10-11
 
 ### Change 6: PDF Translation Implementation
@@ -322,8 +322,10 @@
 # Install dependencies
 pip install -r requirement.txt
 
-# Run tests
+# Run tests (via python or pytest)
 python test_implementation.py
+# or
+pytest
 
 # Start application
 python app.py
@@ -350,7 +352,7 @@ python app.py
 **None** - Works with existing configuration
 
 ### Dependencies Added
-- `PyPDF2` - For PDF support
+- `pypdf` - For PDF support
 
 ### Files You Should Keep
 - `mask_words.properties` - Glossary configuration
@@ -374,6 +376,8 @@ grep -n "PdfReader" services/filehandler.py
 
 # 4. Run tests
 python test_implementation.py
+# or
+pytest
 
 # 5. Check documentation exists
 ls -la *REPORT.md *SUMMARY.md
