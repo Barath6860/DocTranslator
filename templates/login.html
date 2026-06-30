@@ -94,6 +94,23 @@
     .quick-act:hover{background:var(--accent-bg);color:var(--accent);border-color:var(--accent-mid);}
     .quick-act i{font-size:16px;color:var(--accent);flex-shrink:0;}
     .quick-act span{font-weight:500;}
+    .policy-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11.5px;
+      margin-bottom: 4px;
+      font-weight: 500;
+    }
+    .policy-item.invalid {
+      color: #dc2626;
+    }
+    .policy-item.valid {
+      color: #059669;
+    }
+    .policy-item i {
+      font-size: 12.5px;
+    }
   </style>
   {% if captcha_needed %}
   <script src="https://www.google.com/recaptcha/api.js" async defer></script>
@@ -134,7 +151,7 @@
         </div>
         {% if captcha_needed %}
         <div class="mb-3 d-flex justify-content-center">
-          <div class="g-recaptcha" data-sitekey="6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXFtoM"></div>
+          <div class="g-recaptcha" data-sitekey="{{ recaptcha_site_key }}"></div>
         </div>
         {% endif %}
         {% if error and active_tab != 'register' %}
@@ -168,7 +185,15 @@
           </div>
           <div class="col-12">
             <label class="f-label">Password</label>
-            <input type="password" name="password" class="form-control" placeholder="••••••••" required>
+            <input type="password" name="password" id="register-password" class="form-control" placeholder="••••••••" required>
+            <div id="pw-requirements-box" style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px 16px; margin-top: 8px;">
+              <span class="f-label" style="margin-bottom: 8px;">Password Requirements</span>
+              <div class="policy-item invalid" id="req-length"><i class="bi bi-x-circle-fill"></i> Minimum 8 characters</div>
+              <div class="policy-item invalid" id="req-upper"><i class="bi bi-x-circle-fill"></i> At least one uppercase letter</div>
+              <div class="policy-item invalid" id="req-lower"><i class="bi bi-x-circle-fill"></i> At least one lowercase letter</div>
+              <div class="policy-item invalid" id="req-number"><i class="bi bi-x-circle-fill"></i> At least one number</div>
+              <div class="policy-item invalid" id="req-special"><i class="bi bi-x-circle-fill"></i> At least one special character (@$!%*?&amp;)</div>
+            </div>
           </div>
           <div class="col-12">
             <label class="f-label">Confirm password</label>
@@ -181,7 +206,7 @@
         <div class="alert alert-danger py-2 mt-3" id="registerErrorBox" style="display:none;"></div>
         {% endif %}
         <div class="form-text text-muted small mb-3">New accounts are created as Staff by default. Admins can update roles later.</div>
-        <button type="submit" class="btn-submit">Create account <i class="bi bi-arrow-right"></i></button>
+        <button type="submit" class="btn-submit">Next <i class="bi bi-arrow-right"></i></button>
       </form>
       <div class="or-div"><hr><span>or continue with</span><hr></div>
       <div class="row g-2">
@@ -194,6 +219,20 @@
 
 <script>
 document.addEventListener('DOMContentLoaded', function() {
+  // Check for session timeout URL parameter
+  const urlParams = new URLSearchParams(window.location.search);
+  if (urlParams.get('timeout') === '1') {
+    const errorBox = document.getElementById('signinErrorBox');
+    if (errorBox) {
+      errorBox.textContent = 'Your session has expired due to 5 minutes of inactivity. Please log in again to continue.';
+      errorBox.className = 'alert alert-warning py-2 mb-3';
+      errorBox.style.display = 'block';
+      errorBox.style.color = '#856404';
+      errorBox.style.backgroundColor = '#fff3cd';
+      errorBox.style.borderColor = '#ffeeba';
+    }
+  }
+
   const usernameInput = document.querySelector('#si-screen input[name="username"]');
   const passwordInput = document.querySelector('#si-screen input[name="password"]');
   const roleRadios = document.querySelectorAll('input[name="role"]');
@@ -220,6 +259,42 @@ document.addEventListener('DOMContentLoaded', function() {
   roleRadios.forEach(radio => {
     radio.addEventListener('change', updateCredentials);
   });
+
+  const regPw = document.getElementById('register-password');
+  if (regPw) {
+    regPw.addEventListener('input', validateRegPasswordPolicy);
+    validateRegPasswordPolicy();
+  }
+
+  function validateRegPasswordPolicy() {
+    const val = regPw.value;
+    const checks = {
+      length: val.length >= 8,
+      upper: /[A-Z]/.test(val),
+      lower: /[a-z]/.test(val),
+      number: /[0-9]/.test(val),
+      special: /[!@#$%^&*(),.?":{}|<>\[\]\-_+=~`/\\]/.test(val)
+    };
+    
+    updateReqItem('req-length', checks.length);
+    updateReqItem('req-upper', checks.upper);
+    updateReqItem('req-lower', checks.lower);
+    updateReqItem('req-number', checks.number);
+    updateReqItem('req-special', checks.special);
+  }
+  
+  function updateReqItem(id, isValid) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const icon = el.querySelector('i');
+    if (isValid) {
+      el.className = 'policy-item valid';
+      if (icon) icon.className = 'bi bi-check-circle-fill';
+    } else {
+      el.className = 'policy-item invalid';
+      if (icon) icon.className = 'bi bi-x-circle-fill';
+    }
+  }
 });
 </script>
 
@@ -333,6 +408,19 @@ document.addEventListener('DOMContentLoaded', function() {
     }
     var pw  = document.querySelector('#su-screen input[name="password"]');
     var cpw = document.querySelector('#su-screen input[name="confirm_password"]');
+    if (pw) {
+      var val = pw.value;
+      var hasLength = val.length >= 8;
+      var hasUpper = /[A-Z]/.test(val);
+      var hasLower = /[a-z]/.test(val);
+      var hasNumber = /[0-9]/.test(val);
+      var hasSpecial = /[!@#$%^&*(),.?":{}|<>\[\]\-_+=~`/\\]/.test(val);
+      if (!(hasLength && hasUpper && hasLower && hasNumber && hasSpecial)) {
+        showLoginToast('Password does not meet the complexity requirements.');
+        pw.focus();
+        return false;
+      }
+    }
     if (pw && cpw && pw.value !== cpw.value) {
       showLoginToast('Passwords do not match — cannot process.');
       if (cpw) cpw.focus();

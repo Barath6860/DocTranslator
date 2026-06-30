@@ -112,7 +112,7 @@ def check_translatable_content(filepath):
             
     return True, ""
 
-def translate_file(input_path, output_path, direction, engine, department, glossary_rules, custom_words=None):
+def translate_file(input_path, output_path, direction, engine, department, glossary_rules, custom_words=None, protected_terms=None):
     """File translation handler.
     Extracts text from txt, csv, docx, xlsx files, performs PII masking + translation,
     and writes the translated content back while preserving structure.
@@ -135,7 +135,7 @@ def translate_file(input_path, output_path, direction, engine, department, gloss
 
             if text.strip():
                 translated, word_count, masked_count, glossary_count, confidence, _, cost_val = translate_text(
-                    text, direction, engine, department, glossary_rules, custom_words
+                    text, direction, engine, department, glossary_rules, custom_words, protected_terms
                 )
             else:
                 translated = ''
@@ -153,7 +153,7 @@ def translate_file(input_path, output_path, direction, engine, department, gloss
                         for cell in row:
                             if cell.strip():
                                 translated, w_c, m_c, g_c, _, _, c_v = translate_text(
-                                    cell, direction, engine, department, glossary_rules, custom_words
+                                    cell, direction, engine, department, glossary_rules, custom_words, protected_terms
                                 )
                                 translated_row.append(translated)
                                 word_count += w_c
@@ -176,14 +176,14 @@ def translate_file(input_path, output_path, direction, engine, department, gloss
         elif ext == '.docx':
             doc = docx.Document(input_path)
 
-            def translate_paragraph_preserving_format(p, direction, engine, department, glossary_rules, custom_words):
+            def translate_paragraph_preserving_format(p, direction, engine, department, glossary_rules, custom_words, protected_terms):
                 """Translate a paragraph while preserving run-level formatting."""
                 nonlocal word_count, masked_count, glossary_count, cost_val
                 full_text = p.text
                 if not full_text.strip():
                     return
                 translated, w_c, m_c, g_c, _, _, c_v = translate_text(
-                    full_text, direction, engine, department, glossary_rules, custom_words
+                    full_text, direction, engine, department, glossary_rules, custom_words, protected_terms
                 )
                 word_count += w_c
                 masked_count += m_c
@@ -225,7 +225,7 @@ def translate_file(input_path, output_path, direction, engine, department, gloss
             # Translate paragraphs preserving formatting
             for p in doc.paragraphs:
                 if p.text.strip():
-                    translate_paragraph_preserving_format(p, direction, engine, department, glossary_rules, custom_words)
+                    translate_paragraph_preserving_format(p, direction, engine, department, glossary_rules, custom_words, protected_terms)
 
             # Translate tables preserving formatting
             for table in doc.tables:
@@ -233,7 +233,7 @@ def translate_file(input_path, output_path, direction, engine, department, gloss
                     for cell in row.cells:
                         for p in cell.paragraphs:
                             if p.text.strip():
-                                translate_paragraph_preserving_format(p, direction, engine, department, glossary_rules, custom_words)
+                                translate_paragraph_preserving_format(p, direction, engine, department, glossary_rules, custom_words, protected_terms)
 
             doc.save(output_path)
 
@@ -246,7 +246,7 @@ def translate_file(input_path, output_path, direction, engine, department, gloss
                             val_str = str(cell.value).strip()
                             if val_str:
                                 translated, w_c, m_c, g_c, _, _, c_v = translate_text(
-                                    val_str, direction, engine, department, glossary_rules, custom_words
+                                    val_str, direction, engine, department, glossary_rules, custom_words, protected_terms
                                 )
                                 cell.value = translated
                                 word_count += w_c
@@ -273,7 +273,7 @@ def translate_file(input_path, output_path, direction, engine, department, gloss
                 # Translate extracted text
                 if all_text.strip():
                     translated, word_count, masked_count, glossary_count, confidence, _, cost_val = translate_text(
-                        all_text, direction, engine, department, glossary_rules, custom_words
+                        all_text, direction, engine, department, glossary_rules, custom_words, protected_terms
                     )
                     
                     # Create a clean ReportLab PDF with the translated text
@@ -304,50 +304,56 @@ def translate_file(input_path, output_path, direction, engine, department, gloss
                     doc.build(story)
                 else:
                     shutil.copy(input_path, output_path)
-                import fitz
-                doc = fitz.open(input_path)
-                for page in doc:
-                    text_info = page.get_text("dict")
-                    for block in text_info.get("blocks", []):
-                        if block.get("type") == 0:  # text block
-                            for line in block.get("lines", []):
-                                for span in line.get("spans", []):
-                                    text = span.get("text", "")
-                                    if text.strip():
-                                        # Translate the text of this span
-                                        translated, w_c, m_c, g_c, conf, _, c_v = translate_text(
-                                            text, direction, engine, department, glossary_rules, custom_words
-                                        )
-                                        # Hide the original text with a white rectangle overlay
-                                        bbox = span["bbox"]
-                                        page.draw_rect(bbox, color=(1, 1, 1), fill=(1, 1, 1), width=0)
-                                        # Draw the translated text
-                                        page.insert_text(
-                                            fitz.Point(bbox[0], bbox[3] - 1),
-                                            translated,
-                                            fontsize=span["size"],
-                                            fontname="helv"
-                                        )
-                                        word_count += w_c
-                                        masked_count += m_c
-                                        glossary_count += g_c
-                                        cost_val += c_v
-                                        confidence = min(confidence, conf)
-                doc.save(output_path)
-                doc.close()
-            except Exception as e:
-                print(f"Error translating PDF file {input_path} with PyMuPDF: {e}")
-                # Fallback to copy-only if fitz/PyMuPDF fails
                 try:
-                    pdf_reader = PdfReader(input_path)
-                    pdf_writer = PdfWriter()
-                    for page in pdf_reader.pages:
-                        pdf_writer.add_page(page)
-                    with open(output_path, 'wb') as output_file:
-                        pdf_writer.write(output_file)
-                except Exception as e2:
-                    print(f"Fallback PDF copy failed: {e2}")
-                    shutil.copy(input_path, output_path)
+                    import fitz
+                    doc = fitz.open(input_path)
+                    for page in doc:
+                        text_info = page.get_text("dict")
+                        for block in text_info.get("blocks", []):
+                            if block.get("type") == 0:  # text block
+                                for line in block.get("lines", []):
+                                    for span in line.get("spans", []):
+                                        text = span.get("text", "")
+                                        if text.strip():
+                                            # Translate the text of this span
+                                            translated, w_c, m_c, g_c, conf, _, c_v = translate_text(
+                                                text, direction, engine, department, glossary_rules, custom_words, protected_terms
+                                            )
+                                            # Hide the original text with a white rectangle overlay
+                                            bbox = span["bbox"]
+                                            page.draw_rect(bbox, color=(1, 1, 1), fill=(1, 1, 1), width=0)
+                                            # Draw the translated text
+                                            page.insert_text(
+                                                fitz.Point(bbox[0], bbox[3] - 1),
+                                                translated,
+                                                fontsize=span["size"],
+                                                fontname="helv"
+                                            )
+                                            word_count += w_c
+                                            masked_count += m_c
+                                            glossary_count += g_c
+                                            cost_val += c_v
+                                            confidence = min(confidence, conf)
+                    doc.save(output_path)
+                    doc.close()
+                except ImportError:
+                    print("PyMuPDF (fitz) is not installed. Keeping ReportLab translated PDF.")
+                    if not os.path.exists(output_path):
+                        shutil.copy(input_path, output_path)
+            except Exception as e:
+                print(f"Error translating PDF file {input_path}: {e}")
+                # Fallback to copy-only if fitz/PyMuPDF fails and no output exists yet
+                if not os.path.exists(output_path):
+                    try:
+                        pdf_reader = PdfReader(input_path)
+                        pdf_writer = PdfWriter()
+                        for page in pdf_reader.pages:
+                            pdf_writer.add_page(page)
+                        with open(output_path, 'wb') as output_file:
+                            pdf_writer.write(output_file)
+                    except Exception as e2:
+                        print(f"Fallback PDF copy failed: {e2}")
+                        shutil.copy(input_path, output_path)
 
         else:
             # Fallback for binary / pdf files
@@ -360,7 +366,7 @@ def translate_file(input_path, output_path, direction, engine, department, gloss
             # Generate metrics safely
             _, word_count, masked_count, glossary_count, confidence, _, cost_val = translate_text(
                 "File translation placeholder content " * (estimated_words // 5),
-                direction, engine, department, glossary_rules, custom_words
+                direction, engine, department, glossary_rules, custom_words, protected_terms
             )
 
     except Exception as e:

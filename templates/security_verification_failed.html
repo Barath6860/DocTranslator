@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DocTranslate — Security Verification Failed</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+  <link href="https://db.onlinewebfonts.com/c/d29ba033bd591441ba31f6aa7054787f?family=KareliaWeb+Regular" rel="stylesheet" type="text/css"/>
+  <style>
+    @font-face {
+      font-family: 'KareliaWeb';
+      src: url('https://db.onlinewebfonts.com/t/d29ba033bd591441ba31f6aa7054787f.woff2') format('woff2'),
+           url('https://db.onlinewebfonts.com/t/d29ba033bd591441ba31f6aa7054787f.woff') format('woff'),
+           url('https://db.onlinewebfonts.com/t/d29ba033bd591441ba31f6aa7054787f.ttf') format('truetype');
+      font-display: swap;
+    }
+    :root {
+      --primary:#dc2626; --accent:#dc2626; --accent-bg:#fef2f2;
+      --accent-mid:#fecaca; --muted:#64748b; --border:#e2e8f0;
+      --surface:#fff; --success:#059669; --font:'KareliaWeb',sans-serif;
+    }
+    *,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}
+    body{font-family:var(--font);background:var(--surface);min-height:100vh;display:flex;align-items:center;justify-content:center;padding:2rem 1rem;}
+    .auth-card{width:100%;max-width:460px;background:#fff;border:1px solid var(--border);border-radius:22px;overflow:hidden;box-shadow:0 8px 40px rgba(0,0,0,.08);animation:fadeUp .4s ease both;}
+    @keyframes fadeUp{from{opacity:0;transform:translateY(18px);}to{opacity:1;transform:translateY(0);}}
+    .auth-header{padding:26px 28px 20px;border-bottom:1px solid var(--border);text-align:center;}
+    .logo-box{width:36px;height:36px;background:var(--primary);border-radius:10px;display:flex;align-items:center;justify-content:center;flex-shrink:0;}
+    .logo-box i{color:#fff;font-size:18px;}
+    .brand-name{font-family:'KareliaWeb',serif;font-size:19px;color:var(--primary);}
+    .auth-body{padding:24px 28px 28px;text-align:center;}
+    .btn-submit{width:100%;height:44px;background:var(--primary);color:#fff;border:none;border-radius:10px;font-family:var(--font);font-size:14px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;transition:background .15s,transform .1s;margin-top:4px;}
+    .btn-submit:hover{background:#b91c1c;transform:translateY(-1px);}
+    .btn-secondary{width:100%;height:44px;background:#fff;color:var(--muted);border:1px solid var(--border);border-radius:10px;font-family:var(--font);font-size:14px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;transition:all .15s;margin-top:8px;}
+    .btn-secondary:hover{background:#f8fafc;color:var(--primary);border-color:#cbd5e1;}
+    .back-link{font-size:13px;color:var(--muted);text-decoration:none;display:inline-flex;align-items:center;gap:6px;transition:color 0.15s;}
+    .back-link:hover{color:var(--primary);}
+    .error-icon-box{width:70px;height:70px;border-radius:50%;background:#fef2f2;display:flex;align-items:center;justify-content:center;margin:0 auto 16px;border:1px solid #fecaca;}
+    .error-icon-box i{font-size:32px;color:var(--primary);}
+    .contact-info-box {background:#f8fafc;border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:20px;text-align:left;font-size:13.5px;}
+  </style>
+</head>
+<body>
+<div class="auth-card">
+  <div class="auth-header">
+    <div class="text-center mb-4 mt-2">
+      <img src="{{ url_for('static', filename='prodapt_logo.png') }}" alt="Prodapt Logo" style="height: 48px; object-fit: contain; margin: 0 auto; display: block;">
+    </div>
+    <div class="error-icon-box mt-3">
+      <i class="bi bi-shield-slash-fill"></i>
+    </div>
+    <h5 class="fw-bold mb-0 mt-2" style="color: var(--primary);">Security Verification Failed</h5>
+  </div>
+
+  <div class="auth-body">
+    <p class="text-muted small mb-4" style="line-height:1.6; font-size:14px;">
+      The answer you provided to your security question is incorrect. For security reasons, we are unable to verify your identity, and your password cannot be reset. Please contact the System Administrator for further assistance.
+    </p>
+
+    <div class="contact-info-box">
+      <div class="d-flex align-items-center gap-2 mb-2">
+        <i class="bi bi-envelope-fill text-danger"></i>
+        <strong>Admin Support:</strong> <a href="mailto:admin@company.com" class="text-decoration-none" style="color: var(--primary);">admin@company.com</a>
+      </div>
+      <div class="d-flex align-items-center gap-2">
+        <i class="bi bi-telephone-fill text-danger"></i>
+        <strong>Help Desk:</strong> <span class="text-muted">+1 (555) 0199</span>
+      </div>
+    </div>
+
+    <a href="mailto:admin@company.com" class="btn-submit text-decoration-none">
+      <i class="bi bi-envelope"></i> Contact Administrator
+    </a>
+    
+    <a href="{{ url_for('login') }}" class="btn-secondary text-decoration-none">
+      <i class="bi bi-box-arrow-in-right"></i> Back to Login
+    </a>
+  </div>
+</div>
+</body>
+</html>

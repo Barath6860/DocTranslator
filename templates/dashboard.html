@@ -1392,6 +1392,11 @@
         <button type="submit" class="btn btn-primary w-100 font-bold" id="accountSaveBtn"><i class="bi bi-shield-lock"></i> Save Changes</button>
       </form>
 
+      <hr style="border-color: var(--border); margin: 20px 0;">
+      <div style="font-size:12px; font-weight:700; color:var(--muted); text-transform:uppercase; letter-spacing:0.8px; margin-bottom:14px;">Security Questions</div>
+      <p class="text-muted small">Update your security questions for secure password recovery.</p>
+      <a href="/account/setup-questions" class="btn btn-outline-danger w-100 font-bold" style="border-radius: 10px; font-size: 13.5px;"><i class="bi bi-shield-question"></i> Configure Security Questions</a>
+
       <script>
         function onNewPasswordInput() {
           const newPw = document.getElementById('new_password_field').value;
@@ -1451,7 +1456,7 @@
         </div>
       {% endif %}
 
-      <form method="POST" action="/settings/app" enctype="multipart/form-data">
+      <form method="POST" action="/settings/app">
         <div class="row g-3">
           <div class="col-md-6">
             <label class="form-label small font-bold">PDF Max Rows</label>
@@ -1473,20 +1478,6 @@
             <label class="form-label small font-bold">Report Date Range Limit (Days)</label>
             <input type="number" name="REPORT_DATE_RANGE_DAYS" class="form-control form-control-sm" value="{{ app_settings.get('REPORT_DATE_RANGE_DAYS', '365') }}" required>
           </div>
-          <div class="col-md-12">
-            <label class="form-label small font-bold">Upload Dynamic Logo Image</label>
-            <input type="file" name="logo_file" class="form-control form-control-sm" accept=".png,.jpg,.jpeg,.gif">
-            <div class="form-text small" style="font-size:10px;">Max size 2MB. Dynamic logo will display at the top of PDF/CSV/TXT reports.</div>
-          </div>
-          
-          {% if app_settings.get('LOGO_PATH') %}
-          <div class="col-md-12">
-            <label class="form-label small font-bold d-block">Current Active Logo Preview</label>
-            <div class="p-2 border rounded bg-white text-center" style="max-height: 100px; overflow: hidden; max-width: 200px;">
-              <img src="{{ url_for('static', filename=app_settings.get('LOGO_PATH')) }}" alt="Company Logo" style="max-height: 80px; width: auto; object-fit: contain;">
-            </div>
-          </div>
-          {% endif %}
         </div>
         <button type="submit" class="btn btn-primary w-100 font-bold mt-4"><i class="bi bi-save"></i> Save Configurations</button>
       </form>
@@ -1695,6 +1686,7 @@
 
   // SPA Tab Switching
   function switchTab(tabId) {
+    console.log("switchTab called with:", tabId);
     document.querySelectorAll('.tab-pane').forEach(el => el.classList.remove('active'));
     document.querySelectorAll('.menu-link').forEach(el => el.classList.remove('active'));
     
@@ -1880,7 +1872,8 @@
   };
 
   let fileCustomTerms = [];
-  let activeFileIdx = null;
+  window.fileDNTTerms = [];
+  window.activeFileIdx = null;
 
   function openConfigureTermsModal(idx) {
     const files = batchFileInput.files;
@@ -1957,16 +1950,22 @@
     if (files.length === 0) {
       queue.innerHTML = '<div class="text-muted small text-center p-4">No batch items selected.</div>';
       fileCustomTerms = [];
+      window.fileDNTTerms = [];
       return;
     }
     
     fileCustomTerms = Array.from(files).map((_, i) => fileCustomTerms[i] || '');
+    window.fileDNTTerms = Array.from(files).map((_, i) => window.fileDNTTerms[i] || '');
     
     batchDropLabel.innerHTML = `📂 <span class="text-primary font-bold">${files.length} documents</span> selected`;
     
     Array.from(files).forEach((file, idx) => {
       const hasTerms = fileCustomTerms[idx] && fileCustomTerms[idx].trim().length > 0;
       const termBadge = hasTerms ? `<span class="badge bg-success ms-2">Glossary Terms Configured</span>` : '';
+      
+      const hasDNT = window.fileDNTTerms[idx] && window.fileDNTTerms[idx].trim().length > 0;
+      const dntCount = hasDNT ? window.fileDNTTerms[idx].split(',').map(t => t.trim()).filter(t => t.length > 0).length : 0;
+      const dntBadge = dntCount > 0 ? `<span class="badge bg-warning text-dark ms-2">${dntCount} DNT Terms</span>` : '';
       
       queue.innerHTML += `
         <div class="batch-file-row p-2 mb-2 border rounded d-flex align-items-center justify-content-between" style="background: #ffffff; font-size: 12px; min-height: 48px;">
@@ -1977,12 +1976,16 @@
               <div class="text-muted" style="font-size:10px;">
                 ${(file.size / 1024).toFixed(1)} KB
                 <span id="badgeTerms_${idx}">${termBadge}</span>
+                <span id="badgeDNT_${idx}">${dntBadge}</span>
               </div>
             </div>
           </div>
           <div class="d-flex align-items-center gap-2">
             <button type="button" class="btn btn-xs btn-outline-secondary py-0 px-2" style="font-size:11px;" onclick="openConfigureTermsModal(${idx})">
               <i class="bi bi-gear"></i> Configure Terms
+            </button>
+            <button type="button" class="btn btn-xs btn-outline-warning py-0 px-2" style="font-size:11px; color:#c27d00; border-color:#ffe0b2;" onclick="openDNTTermsModal(${idx})">
+              <i class="bi bi-shield-lock"></i> Do Not Translate Terms
             </button>
             <div class="batch-progress" style="width: 60px; height: 6px; background: #e2e8f0; border-radius: 3px; overflow: hidden;">
               <div class="batch-progress-bar" id="fileProgress_${idx}" style="width: 0%; height: 100%; background: var(--primary); transition: width 0.3s;"></div>
@@ -2017,6 +2020,8 @@
       formData.append('documents', file);
       const terms = fileCustomTerms[idx] || '';
       formData.append(`custom_terms_${idx}`, terms);
+      const dnt = window.fileDNTTerms[idx] || '';
+      formData.append(`dnt_terms_${idx}`, dnt);
     });
     
     // UI Updates
@@ -2095,19 +2100,20 @@
             zip_filename: statusData.zip_filename
           };
           
-<<<<<<< HEAD
           localStorage.setItem('lastCompletedBatchJobSummary', JSON.stringify(summaryObj));
           renderBatchSummary(summaryObj);
-=======
+          
           // Trigger download automatically
           window.location.href = `/download-batch/${jobId}`;
           
           // Open notification panel so the completed message pops up visually in the UI
-          document.getElementById('notificationPanel').style.display = 'block';
+          const notifPanel = document.getElementById('notificationPanel');
+          if (notifPanel) {
+            notifPanel.style.display = 'block';
+          }
           
           // Pop up completion message
           alert(`Translation Completed - ${total} documents translated successfully.`);
->>>>>>> 61b64a592c23534302cfe0d41441b87f8e235ebd
         }
       });
     }, 1500);
@@ -2231,262 +2237,269 @@
       });
     }
     // A. Daily Translation charts
-    const volCtx = document.getElementById('volChart');
-    if (volCtx) {
-      new Chart(volCtx, {
-        type: 'line',
-        data: {
-          labels: [
-            {% for row in daily_stats | reverse %}
-              "{{ row.day }}",
-            {% endfor %}
-          ],
-          datasets: [{
-            label: 'Words Translated',
-            data: [
+    if (typeof Chart !== 'undefined') {
+      const volCtx = document.getElementById('volChart');
+      if (volCtx) {
+        new Chart(volCtx, {
+          type: 'line',
+          data: {
+            labels: [
               {% for row in daily_stats | reverse %}
-                {{ row.words }},
+                "{{ row.day }}",
               {% endfor %}
             ],
-            borderColor: '#dc2626',
-            backgroundColor: 'rgba(220,38,38,0.08)',
-            fill: true,
-            tension: 0.3
-          }]
-        },
-        options: {
-          responsive: true,
-          plugins: { legend: { display: false } },
-          scales: { y: { beginAtZero: true } }
-        }
-      });
-    }
-
-    // ── UNIFIED DASHBOARD CHARTS (Chart.js) ──
-    Chart.defaults.color = '#64748b';
-    Chart.defaults.font.family = 'KareliaWeb, sans-serif';
-    Chart.defaults.font.size = 10;
-    
-    const commonChartPlugins = {
-      legend: { display: false },
-      tooltip: {
-        backgroundColor: 'rgba(15, 23, 42, 0.9)',
-        titleColor: '#ffffff',
-        bodyColor: '#ffffff',
-        padding: 10,
-        cornerRadius: 8,
-        displayColors: false
-      }
-    };
-
-    window.chartInstances = {};
-
-    window.initDashboardCharts = async function() {
-      // 1. Language Pairs Chart
-      const langPairCtx = document.getElementById('langPairChart');
-      if (langPairCtx && !window.chartInstances['langPair']) {
-        var lpLabels = [];
-        var lpData = [];
-        {% for row in language_pair_stats %}
-          {% if row.pair and row.pair != 'None → None' and 'None' not in row.pair %}
-            lpLabels.push("{{ row.pair }}");
-            lpData.push({{ row.count }});
-          {% endif %}
-        {% endfor %}
-        if (lpLabels.length === 0) {
-          lpLabels = ['English → Spanish', 'Spanish → English'];
-          lpData = [12, 8];
-        }
-        window.chartInstances['langPair'] = new Chart(langPairCtx, {
-          type: 'bar',
-          data: {
-            labels: lpLabels,
             datasets: [{
-              label: 'Translations',
-              data: lpData,
-              backgroundColor: ['#dc2626', '#ef4444', '#f87171', '#fca5a5', '#fecaca'],
-              borderRadius: 6,
-              borderWidth: 0
+              label: 'Words Translated',
+              data: [
+                {% for row in daily_stats | reverse %}
+                  {{ row.words }},
+                {% endfor %}
+              ],
+              borderColor: '#dc2626',
+              backgroundColor: 'rgba(220,38,38,0.08)',
+              fill: true,
+              tension: 0.3
             }]
           },
           options: {
             responsive: true,
-            maintainAspectRatio: false,
-            plugins: commonChartPlugins,
-            scales: { 
-              x: { grid: { display: false } },
-              y: { beginAtZero: true, grid: { color: 'rgba(220, 38, 38, 0.08)' }, ticks: { stepSize: 1 } }
-            }
+            plugins: { legend: { display: false } },
+            scales: { y: { beginAtZero: true } }
           }
         });
       }
 
-      // 2. Avg Processing Time Chart
-      const procCtx = document.getElementById('processingTimeChart');
-      if (procCtx && !window.chartInstances['procTime']) {
-        try {
-          let res = await fetch('/api/analytics/processing-time');
-          let data = await res.json();
-          if (data && data.length > 0) {
-            let dates = data.map(r => r['Date']);
-            let times = data.map(r => parseFloat((r['Avg Processing Time (s)'] || 0).toFixed(3)));
-            
-            let gradient = procCtx.getContext('2d').createLinearGradient(0, 0, 0, 230);
-            gradient.addColorStop(0, 'rgba(220, 38, 38, 0.2)');
-            gradient.addColorStop(1, 'rgba(220, 38, 38, 0.0)');
+      // ── UNIFIED DASHBOARD CHARTS (Chart.js) ──
+      Chart.defaults.color = '#64748b';
+      Chart.defaults.font.family = 'KareliaWeb, sans-serif';
+      Chart.defaults.font.size = 10;
+      
+      const commonChartPlugins = {
+        legend: { display: false },
+        tooltip: {
+          backgroundColor: 'rgba(15, 23, 42, 0.9)',
+          titleColor: '#ffffff',
+          bodyColor: '#ffffff',
+          padding: 10,
+          cornerRadius: 8,
+          displayColors: false
+        }
+      };
 
-            window.chartInstances['procTime'] = new Chart(procCtx, {
-              type: 'line',
-              data: {
-                labels: dates,
-                datasets: [{
-                  label: 'Avg Time (s)',
-                  data: times,
-                  borderColor: '#dc2626',
-                  borderWidth: 3,
-                  backgroundColor: gradient,
-                  fill: true,
-                  tension: 0.35,
-                  pointBackgroundColor: '#b91c1c',
-                  pointBorderColor: '#ffffff',
-                  pointBorderWidth: 2,
-                  pointRadius: 5,
-                  pointHoverRadius: 7
-                }]
-              },
-              options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                plugins: commonChartPlugins,
-                scales: {
-                  x: { grid: { display: false } },
-                  y: { beginAtZero: true, grid: { color: 'rgba(220, 38, 38, 0.08)' } }
-                }
-              }
-            });
+      window.chartInstances = {};
+
+      window.initDashboardCharts = async function() {
+        // 1. Language Pairs Chart
+        const langPairCtx = document.getElementById('langPairChart');
+        if (langPairCtx && !window.chartInstances['langPair']) {
+          var lpLabels = [];
+          var lpData = [];
+          {% for row in language_pair_stats %}
+            {% if row.pair and row.pair != 'None → None' and 'None' not in row.pair %}
+              lpLabels.push("{{ row.pair }}");
+              lpData.push({{ row.count }});
+            {% endif %}
+          {% endfor %}
+          if (lpLabels.length === 0) {
+            lpLabels = ['English → Spanish', 'Spanish → English'];
+            lpData = [12, 8];
           }
-        } catch(e) { console.error('Error loading processing time', e); }
-      }
-
-      // 3. Privacy Protection Stats Chart
-      const privCtx = document.getElementById('privacyStatsChart');
-      if (privCtx && !window.chartInstances['privStats']) {
-        try {
-          let res = await fetch('/api/analytics/privacy-stats');
-          let data = await res.json();
-          if (data && data['Metrics']) {
-            window.chartInstances['privStats'] = new Chart(privCtx, {
-              type: 'bar',
-              data: {
-                labels: data['Metrics'],
-                datasets: [{
-                  label: 'Protected Items',
-                  data: data['Counts'],
-                  backgroundColor: ['#dc2626', '#ef4444', '#f87171', '#b91c1c', '#991b1b'],
-                  borderRadius: 6,
-                  borderWidth: 0
-                }]
-              },
-              options: {
-                indexAxis: 'y',
-                responsive: true,
-                maintainAspectRatio: false,
-                plugins: commonChartPlugins,
-                scales: {
-                  x: { beginAtZero: true, grid: { color: 'rgba(220, 38, 38, 0.08)' } },
-                  y: { grid: { display: false }, ticks: { font: { size: 9 } } }
-                }
+          window.chartInstances['langPair'] = new Chart(langPairCtx, {
+            type: 'bar',
+            data: {
+              labels: lpLabels,
+              datasets: [{
+                label: 'Translations',
+                data: lpData,
+                backgroundColor: ['#dc2626', '#ef4444', '#f87171', '#fca5a5', '#fecaca'],
+                borderRadius: 6,
+                borderWidth: 0
+              }]
+            },
+            options: {
+              responsive: true,
+              maintainAspectRatio: false,
+              plugins: commonChartPlugins,
+              scales: { 
+                x: { grid: { display: false } },
+                y: { beginAtZero: true, grid: { color: 'rgba(220, 38, 38, 0.08)' }, ticks: { stepSize: 1 } }
               }
-            });
-          }
-        } catch(e) { console.error('Error loading privacy stats', e); }
-      }
+            }
+          });
+        }
 
-      // 4. Daily Activity Chart (Line Chart)
-      const dailyCtx = document.getElementById('dailyActivityChart');
-      if (dailyCtx && !window.chartInstances['dailyActivity']) {
-        try {
-          let res = await fetch('/api/analytics/daily-activity');
-          let data = await res.json();
-          if (data && data.length > 0) {
-            let dates = data.map(r => r['Date'] || r['translation_date']);
-            let counts = data.map(r => r['Translations'] || r['translation_count'] || 0);
+        // 2. Avg Processing Time Chart
+        const procCtx = document.getElementById('processingTimeChart');
+        if (procCtx && !window.chartInstances['procTime']) {
+          try {
+            let res = await fetch('/api/analytics/processing-time');
+            let data = await res.json();
+            if (data && data.length > 0) {
+              let dates = data.map(r => r['Date']);
+              let times = data.map(r => parseFloat((r['Avg Processing Time (s)'] || 0).toFixed(3)));
+              
+              let gradient = procCtx.getContext('2d').createLinearGradient(0, 0, 0, 230);
+              gradient.addColorStop(0, 'rgba(220, 38, 38, 0.2)');
+              gradient.addColorStop(1, 'rgba(220, 38, 38, 0.0)');
 
-            let gradient = dailyCtx.getContext('2d').createLinearGradient(0, 0, 0, 230);
-            gradient.addColorStop(0, 'rgba(99, 102, 241, 0.2)');
-            gradient.addColorStop(1, 'rgba(99, 102, 241, 0.0)');
-
-            window.chartInstances['dailyActivity'] = new Chart(dailyCtx, {
-              type: 'line',
-              data: {
-                labels: dates,
-                datasets: [{
-                  label: 'Translations',
-                  data: counts,
-                  borderColor: '#6366F1',
-                  borderWidth: 3,
-                  backgroundColor: gradient,
-                  fill: true,
-                  tension: 0.35,
-                  pointBackgroundColor: '#4f46e5',
-                  pointBorderColor: '#ffffff',
-                  pointBorderWidth: 2,
-                  pointRadius: 5,
-                  pointHoverRadius: 7
-                }]
-              },
-              options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                plugins: commonChartPlugins,
-                scales: {
-                  x: { grid: { display: false } },
-                  y: { beginAtZero: true, grid: { color: 'rgba(99, 102, 241, 0.08)' } }
+              window.chartInstances['procTime'] = new Chart(procCtx, {
+                type: 'line',
+                data: {
+                  labels: dates,
+                  datasets: [{
+                    label: 'Avg Time (s)',
+                    data: times,
+                    borderColor: '#dc2626',
+                    borderWidth: 3,
+                    backgroundColor: gradient,
+                    fill: true,
+                    tension: 0.35,
+                    pointBackgroundColor: '#b91c1c',
+                    pointBorderColor: '#ffffff',
+                    pointBorderWidth: 2,
+                    pointRadius: 5,
+                    pointHoverRadius: 7
+                  }]
+                },
+                options: {
+                  responsive: true,
+                  maintainAspectRatio: false,
+                  plugins: commonChartPlugins,
+                  scales: {
+                    x: { grid: { display: false } },
+                    y: { beginAtZero: true, grid: { color: 'rgba(220, 38, 38, 0.08)' } }
+                  }
                 }
-              }
-            });
-          }
-        } catch(e) { console.error('Error loading daily activity', e); }
-      }
+              });
+            }
+          } catch(e) { console.error('Error loading processing time', e); }
+        }
 
-      // 5. Top 5 Users Chart (Horizontal Bar Chart)
-      const usersCtx = document.getElementById('topUsersChart');
-      if (usersCtx && !window.chartInstances['topUsers']) {
-        try {
-          let res = await fetch('/api/analytics/top-users');
-          let data = await res.json();
-          if (data && data.length > 0) {
-            data.sort((a, b) => b.files_translated - a.files_translated);
-            let usernames = data.map(r => r.username);
-            let files = data.map(r => r.files_translated);
-
-            window.chartInstances['topUsers'] = new Chart(usersCtx, {
-              type: 'bar',
-              data: {
-                labels: usernames,
-                datasets: [{
-                  label: 'Files Translated',
-                  data: files,
-                  backgroundColor: '#dc2626',
-                  borderRadius: 6,
-                  borderWidth: 0
-                }]
-              },
-              options: {
-                indexAxis: 'y',
-                responsive: true,
-                maintainAspectRatio: false,
-                plugins: commonChartPlugins,
-                scales: {
-                  x: { beginAtZero: true, grid: { color: 'rgba(168, 85, 247, 0.08)' } },
-                  y: { grid: { display: false } }
+        // 3. Privacy Protection Stats Chart
+        const privCtx = document.getElementById('privacyStatsChart');
+        if (privCtx && !window.chartInstances['privStats']) {
+          try {
+            let res = await fetch('/api/analytics/privacy-stats');
+            let data = await res.json();
+            if (data && data['Metrics']) {
+              window.chartInstances['privStats'] = new Chart(privCtx, {
+                type: 'bar',
+                data: {
+                  labels: data['Metrics'],
+                  datasets: [{
+                    label: 'Protected Items',
+                    data: data['Counts'],
+                    backgroundColor: ['#dc2626', '#ef4444', '#f87171', '#b91c1c', '#991b1b'],
+                    borderRadius: 6,
+                    borderWidth: 0
+                  }]
+                },
+                options: {
+                  indexAxis: 'y',
+                  responsive: true,
+                  maintainAspectRatio: false,
+                  plugins: commonChartPlugins,
+                  scales: {
+                    x: { beginAtZero: true, grid: { color: 'rgba(220, 38, 38, 0.08)' } },
+                    y: { grid: { display: false }, ticks: { font: { size: 9 } } }
+                  }
                 }
-              }
-            });
-          }
-        } catch(e) { console.error('Error loading top users', e); }
-      }
-    };
+              });
+            }
+          } catch(e) { console.error('Error loading privacy stats', e); }
+        }
+
+        // 4. Daily Activity Chart (Line Chart)
+        const dailyCtx = document.getElementById('dailyActivityChart');
+        if (dailyCtx && !window.chartInstances['dailyActivity']) {
+          try {
+            let res = await fetch('/api/analytics/daily-activity');
+            let data = await res.json();
+            if (data && data.length > 0) {
+              let dates = data.map(r => r['Date'] || r['translation_date']);
+              let counts = data.map(r => r['Translations'] || r['translation_count'] || 0);
+
+              let gradient = dailyCtx.getContext('2d').createLinearGradient(0, 0, 0, 230);
+              gradient.addColorStop(0, 'rgba(99, 102, 241, 0.2)');
+              gradient.addColorStop(1, 'rgba(99, 102, 241, 0.0)');
+
+              window.chartInstances['dailyActivity'] = new Chart(dailyCtx, {
+                type: 'line',
+                data: {
+                  labels: dates,
+                  datasets: [{
+                    label: 'Translations',
+                    data: counts,
+                    borderColor: '#6366F1',
+                    borderWidth: 3,
+                    backgroundColor: gradient,
+                    fill: true,
+                    tension: 0.35,
+                    pointBackgroundColor: '#4f46e5',
+                    pointBorderColor: '#ffffff',
+                    pointBorderWidth: 2,
+                    pointRadius: 5,
+                    pointHoverRadius: 7
+                  }]
+                },
+                options: {
+                  responsive: true,
+                  maintainAspectRatio: false,
+                  plugins: commonChartPlugins,
+                  scales: {
+                    x: { grid: { display: false } },
+                    y: { beginAtZero: true, grid: { color: 'rgba(99, 102, 241, 0.08)' } }
+                  }
+                }
+              });
+            }
+          } catch(e) { console.error('Error loading daily activity', e); }
+        }
+
+        // 5. Top 5 Users Chart (Horizontal Bar Chart)
+        const usersCtx = document.getElementById('topUsersChart');
+        if (usersCtx && !window.chartInstances['topUsers']) {
+          try {
+            let res = await fetch('/api/analytics/top-users');
+            let data = await res.json();
+            if (data && data.length > 0) {
+              data.sort((a, b) => b.files_translated - a.files_translated);
+              let usernames = data.map(r => r.username);
+              let files = data.map(r => r.files_translated);
+
+              window.chartInstances['topUsers'] = new Chart(usersCtx, {
+                type: 'bar',
+                data: {
+                  labels: usernames,
+                  datasets: [{
+                    label: 'Files Translated',
+                    data: files,
+                    backgroundColor: '#dc2626',
+                    borderRadius: 6,
+                    borderWidth: 0
+                  }]
+                },
+                options: {
+                  indexAxis: 'y',
+                  responsive: true,
+                  maintainAspectRatio: false,
+                  plugins: commonChartPlugins,
+                  scales: {
+                    x: { beginAtZero: true, grid: { color: 'rgba(168, 85, 247, 0.08)' } },
+                    y: { grid: { display: false } }
+                  }
+                }
+              });
+            }
+          } catch(e) { console.error('Error loading top users', e); }
+        }
+      };
+    } else {
+      console.warn("Chart.js is not loaded. Skipping chart initialization.");
+      window.initDashboardCharts = async function() {
+        console.warn("Chart.js is not loaded. Cannot initialize dashboard charts.");
+      };
+    }
     // ── END CHARTS ─────────────────────────────────────────────────────────────
 
     // Check if single text translation output had paragraph score data
@@ -2551,9 +2564,9 @@
 
     // Configure single file download button if a document was translated
     {% if filename_used and filename_used != "Text Input" and filename_used != "Text Box Input" %}
-      const docStatus = document.getElementById('documentStatus');
-      if (docStatus) {
-        docStatus.innerHTML = `<strong>{{ filename_used }}</strong> translated successfully.<br>Confidence Score: <strong>{{ confidence_score }}%</strong>`;
+      const docStatusSummary = document.getElementById('documentStatus');
+      if (docStatusSummary) {
+        docStatusSummary.innerHTML = `<strong>{{ filename_used }}</strong> translated successfully.<br>Confidence Score: <strong>{{ confidence_score }}%</strong>`;
       }
       const downloadBtn = document.getElementById('btnDownloadDocument');
       if (downloadBtn) {
@@ -2732,6 +2745,293 @@
       });
     }
 
+    // --- DO NOT TRANSLATE TERMS (DNT) SCRIPTS ---
+    var dntTerms = [];
+
+    window.openDNTTermsModal = function(idx) {
+      const files = batchFileInput.files;
+      if (!files || !files[idx]) return;
+      
+      window.activeFileIdx = idx;
+      document.getElementById('dntFileName').textContent = files[idx].name;
+      document.getElementById('dntNewTermInput').value = '';
+      document.getElementById('dntSearchInput').value = '';
+      document.getElementById('dntAlertBox').style.display = 'none';
+      
+      const modalEl = document.getElementById('dntTermsModal');
+      let modal = bootstrap.Modal.getInstance(modalEl);
+      if (!modal) {
+        modal = new bootstrap.Modal(modalEl);
+      }
+      
+      fetchDNTTerms();
+      modal.show();
+    };
+
+    window.fetchDNTTerms = function() {
+      const searchVal = document.getElementById('dntSearchInput').value.trim();
+      const url = `/api/protected-terms?search=${encodeURIComponent(searchVal)}`;
+      
+      fetch(url)
+        .then(res => res.json())
+        .then(data => {
+          dntTerms = data;
+          renderDNTParts();
+        })
+        .catch(err => console.error("Error fetching DNT terms:", err));
+    };
+
+    function renderDNTParts() {
+      // 1. Render Active Terms for this file
+      const activeContainer = document.getElementById('dntActiveList');
+      activeContainer.innerHTML = '';
+      
+      const activeTermsStr = window.fileDNTTerms[window.activeFileIdx] || '';
+      const activeTerms = activeTermsStr.split(',').map(t => t.trim()).filter(t => t.length > 0);
+      
+      if (activeTerms.length === 0) {
+        activeContainer.innerHTML = '<span class="text-muted small">No active protected terms. Add from library or create new ones above.</span>';
+      } else {
+        activeTerms.forEach(term => {
+          activeContainer.innerHTML += `
+            <span class="badge bg-light text-dark border d-flex align-items-center gap-1 font-bold" style="font-size:12px; padding: 5px 10px; border-radius:10px;">
+              ${escapeHtml(term)}
+              <i class="bi bi-x-circle-fill text-danger cursor-pointer" onclick="removeDNTFromFile('${escapeJs(term)}')"></i>
+            </span>
+          `;
+        });
+      }
+      
+      // 2. Render Global Library (Saved Terms)
+      const libraryContainer = document.getElementById('dntTermsList');
+      libraryContainer.innerHTML = '';
+      
+      if (dntTerms.length === 0) {
+        libraryContainer.innerHTML = '<div class="text-muted text-center p-3 small">No saved terms found.</div>';
+        return;
+      }
+      
+      dntTerms.forEach(item => {
+        const isAlreadyActive = activeTerms.some(t => t.toLowerCase() === item.term.toLowerCase());
+        
+        const actionButton = isAlreadyActive ? 
+          `<span class="badge bg-success small"><i class="bi bi-check-circle"></i> Active</span>` :
+          `<button type="button" class="btn btn-xs btn-outline-warning py-0 px-2 font-bold" onclick="addDNTFromFile('${escapeJs(item.term)}')">+ Add to File</button>`;
+          
+        libraryContainer.innerHTML += `
+          <div class="d-flex justify-content-between align-items-center p-2 mb-1 bg-white border rounded" style="font-size:12.5px;">
+            <div class="font-bold text-dark px-1">${escapeHtml(item.term)}</div>
+            <div class="d-flex gap-2 align-items-center">
+              ${actionButton}
+              <button type="button" class="btn btn-xs btn-outline-primary py-0 px-1" onclick="startEditDNTTerm(${item.id}, '${escapeJs(item.term)}')">
+                <i class="bi bi-pencil"></i>
+              </button>
+              <button type="button" class="btn btn-xs btn-outline-danger py-0 px-1" onclick="deleteDNTTerm(${item.id})">
+                <i class="bi bi-trash"></i>
+              </button>
+            </div>
+          </div>
+        `;
+      });
+    }
+
+    window.addDNTFromFile = function(term) {
+      const activeTermsStr = window.fileDNTTerms[window.activeFileIdx] || '';
+      const activeTerms = activeTermsStr.split(',').map(t => t.trim()).filter(t => t.length > 0);
+      
+      if (!activeTerms.some(t => t.toLowerCase() === term.toLowerCase())) {
+        activeTerms.push(term);
+        window.fileDNTTerms[window.activeFileIdx] = activeTerms.join(',');
+        renderDNTParts();
+        updateDNTBadge(window.activeFileIdx);
+      }
+    };
+
+    window.removeDNTFromFile = function(term) {
+      const activeTermsStr = window.fileDNTTerms[window.activeFileIdx] || '';
+      const activeTerms = activeTermsStr.split(',').map(t => t.trim()).filter(t => t.length > 0);
+      const filtered = activeTerms.filter(t => t.toLowerCase() !== term.toLowerCase());
+      
+      window.fileDNTTerms[window.activeFileIdx] = filtered.join(',');
+      renderDNTParts();
+      updateDNTBadge(window.activeFileIdx);
+    };
+
+    window.addDNTTerm = function() {
+      const termInput = document.getElementById('dntNewTermInput');
+      const term = termInput.value.trim();
+      if (!term) return;
+      
+      fetch('/api/protected-terms/add', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ term: term })
+      })
+      .then(res => res.json())
+      .then(data => {
+        const alertBox = document.getElementById('dntAlertBox');
+        if (data.error) {
+          if (data.error.includes("already exists")) {
+            addDNTFromFile(term);
+            termInput.value = '';
+            alertBox.textContent = `Term '${term}' added from global library.`;
+            alertBox.className = 'alert alert-info py-2 mb-3 small';
+            alertBox.style.display = 'block';
+          } else {
+            alertBox.textContent = data.error;
+            alertBox.className = 'alert alert-danger py-2 mb-3 small';
+            alertBox.style.display = 'block';
+          }
+        } else {
+          termInput.value = '';
+          alertBox.textContent = data.message || "Protected terms have been saved successfully and will not be translated in future translations.";
+          alertBox.className = 'alert alert-success py-2 mb-3 small';
+          alertBox.style.display = 'block';
+          
+          addDNTFromFile(term);
+          fetchDNTTerms();
+        }
+      })
+      .catch(err => console.error("Error adding DNT term:", err));
+    };
+
+    window.saveDNTTermsConfiguration = function() {
+      const modalEl = document.getElementById('dntTermsModal');
+      const modal = bootstrap.Modal.getInstance(modalEl);
+      if (modal) modal.hide();
+      
+      addNotification(`Configured do-not-translate terms for file: ${batchFileInput.files[window.activeFileIdx].name}`, 'success');
+    };
+
+    function updateDNTBadge(idx) {
+      const badgeSpan = document.getElementById(`badgeDNT_${idx}`);
+      if (badgeSpan) {
+        const activeStr = window.fileDNTTerms[idx] || '';
+        const count = activeStr.split(',').map(t => t.trim()).filter(t => t.length > 0).length;
+        if (count > 0) {
+          badgeSpan.innerHTML = `<span class="badge bg-warning text-dark ms-2">${count} DNT Terms</span>`;
+        } else {
+          badgeSpan.innerHTML = '';
+        }
+      }
+    }
+
+    window.startEditDNTTerm = function(id, currentTerm) {
+      const newTerm = prompt("Edit protected term in global library:", currentTerm);
+      if (newTerm === null) return;
+      const trimmed = newTerm.trim();
+      if (!trimmed || trimmed === currentTerm) return;
+      
+      fetch(`/api/protected-terms/edit/${id}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ term: trimmed })
+      })
+      .then(res => res.json())
+      .then(data => {
+        const alertBox = document.getElementById('dntAlertBox');
+        if (data.error) {
+          alertBox.textContent = data.error;
+          alertBox.className = 'alert alert-danger py-2 mb-3 small';
+          alertBox.style.display = 'block';
+        } else {
+          alertBox.textContent = data.message || "Protected terms have been saved successfully and will not be translated in future translations.";
+          alertBox.className = 'alert alert-success py-2 mb-3 small';
+          alertBox.style.display = 'block';
+          
+          // Rename in active files if it was active
+          for (let i = 0; i < window.fileDNTTerms.length; i++) {
+            const activeStr = window.fileDNTTerms[i] || '';
+            const activeTerms = activeStr.split(',').map(t => t.trim()).filter(t => t.length > 0);
+            const renamed = activeTerms.map(t => t.toLowerCase() === currentTerm.toLowerCase() ? trimmed : t);
+            window.fileDNTTerms[i] = renamed.join(',');
+            updateDNTBadge(i);
+          }
+          
+          fetchDNTTerms();
+        }
+      })
+      .catch(err => console.error("Error editing DNT term:", err));
+    };
+
+    window.deleteDNTTerm = function(id) {
+      const targetItem = dntTerms.find(item => item.id === id);
+      if (!targetItem) return;
+      const termName = targetItem.term;
+      
+      if (!confirm(`Are you sure you want to delete '${termName}' from the global library?`)) return;
+      
+      fetch(`/api/protected-terms/delete/${id}`, {
+        method: 'POST'
+      })
+      .then(res => res.json())
+      .then(data => {
+        const alertBox = document.getElementById('dntAlertBox');
+        if (data.error) {
+          alertBox.textContent = data.error;
+          alertBox.className = 'alert alert-danger py-2 mb-3 small';
+          alertBox.style.display = 'block';
+        } else {
+          alertBox.textContent = data.message;
+          alertBox.className = 'alert alert-success py-2 mb-3 small';
+          alertBox.style.display = 'block';
+          
+          // Remove from active files
+          for (let i = 0; i < window.fileDNTTerms.length; i++) {
+            const activeStr = window.fileDNTTerms[i] || '';
+            const activeTerms = activeStr.split(',').map(t => t.trim()).filter(t => t.length > 0);
+            const filtered = activeTerms.filter(t => t.toLowerCase() !== termName.toLowerCase());
+            window.fileDNTTerms[i] = filtered.join(',');
+            updateDNTBadge(i);
+          }
+          
+          fetchDNTTerms();
+        }
+      })
+      .catch(err => console.error("Error deleting DNT term:", err));
+    };
+
+    window.clearAllDNTTerms = function() {
+      if (!confirm("Are you sure you want to clear ALL protected terms from the global library? This action cannot be undone.")) return;
+      
+      fetch('/api/protected-terms/clear', {
+        method: 'POST'
+      })
+      .then(res => res.json())
+      .then(data => {
+        const alertBox = document.getElementById('dntAlertBox');
+        if (data.error) {
+          alertBox.textContent = data.error;
+          alertBox.className = 'alert alert-danger py-2 mb-3 small';
+          alertBox.style.display = 'block';
+        } else {
+          alertBox.textContent = data.message;
+          alertBox.className = 'alert alert-success py-2 mb-3 small';
+          alertBox.style.display = 'block';
+          
+          // Clear active lists for all files
+          window.fileDNTTerms = window.fileDNTTerms.map(() => '');
+          const files = batchFileInput.files;
+          if (files) {
+            for (let i = 0; i < files.length; i++) {
+              updateDNTBadge(i);
+            }
+          }
+          
+          fetchDNTTerms();
+        }
+      })
+      .catch(err => console.error("Error clearing DNT terms:", err));
+    };
+
+    function escapeHtml(str) {
+      return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+    }
+
+    function escapeJs(str) {
+      return str.replace(/'/g, "\\'").replace(/"/g, '\\"');
+    }
+
   });
 </script>
 
@@ -2758,6 +3058,121 @@
     </div>
   </div>
 </div>
+
+<!-- Do Not Translate Terms Modal -->
+<div class="modal fade" id="dntTermsModal" tabindex="-1" aria-labelledby="dntTermsModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-md modal-dialog-centered">
+    <div class="modal-content" style="border-radius: 16px; border: none; box-shadow: 0 20px 60px rgba(0,0,0,0.15);">
+      <div class="modal-header" style="background: linear-gradient(135deg, #0f172a, #1e293b); border-radius: 16px 16px 0 0; padding: 16px 20px;">
+        <h6 class="modal-title text-white font-bold" id="dntTermsModalLabel"><i class="bi bi-shield-lock-fill text-warning"></i> Do Not Translate Terms</h6>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body p-4">
+        <p class="text-muted small mb-3">Configure protected terms for file: <strong id="dntFileName">file.txt</strong>. DNT rules override all custom rules.</p>
+        
+        <!-- Add DNT Term Form -->
+        <div class="input-group mb-3">
+          <input type="text" id="dntNewTermInput" class="form-control form-control-sm" placeholder="Enter protected term (e.g. Prodapt, API)" style="border-radius: 10px 0 0 10px; font-size:13px;">
+          <button class="btn btn-warning btn-sm font-bold text-dark" type="button" onclick="addDNTTerm()" style="border-radius: 0 10px 10px 0; font-size:13px;">
+            <i class="bi bi-plus-circle"></i> Add
+          </button>
+        </div>
+        
+        <!-- Toast-like Success/Error Message placeholder -->
+        <div id="dntAlertBox" class="alert alert-success py-2 mb-3 small" style="display: none; font-size:12.5px;"></div>
+        
+        <!-- Active Terms for File -->
+        <div class="mb-3">
+          <label class="form-label font-bold small mb-1">Active for this File</label>
+          <div id="dntActiveList" class="d-flex flex-wrap gap-2 p-2 border rounded" style="background: #ffffff; min-height: 44px; max-height: 100px; overflow-y: auto;">
+            <!-- Badges will be populated here -->
+          </div>
+        </div>
+
+        <hr class="my-3 text-muted">
+
+        <!-- Global Library (Saved Terms) -->
+        <div class="d-flex justify-content-between align-items-center gap-2 mb-2">
+          <label class="form-label font-bold small mb-0">Global Library (Saved Terms)</label>
+          <button type="button" class="btn btn-xs btn-outline-danger font-bold py-0 px-2" onclick="clearAllDNTTerms()" style="font-size:10.5px;">
+            <i class="bi bi-trash"></i> Clear Library
+          </button>
+        </div>
+
+        <!-- Search Bar -->
+        <div class="input-group input-group-sm mb-2" style="max-width: 260px;">
+          <span class="input-group-text bg-light border-end-0"><i class="bi bi-search text-muted"></i></span>
+          <input type="text" id="dntSearchInput" class="form-control bg-light border-start-0" placeholder="Search saved terms..." oninput="fetchDNTTerms()" style="font-size:12px;">
+        </div>
+        
+        <!-- List container -->
+        <div id="dntTermsList" style="max-height: 140px; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; background: #fafafa; padding: 6px;">
+          <!-- Items will be populated dynamically -->
+        </div>
+      </div>
+      <div class="modal-footer border-0 pt-0">
+        <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">Close</button>
+        <button type="button" class="btn btn-sm btn-primary font-bold" onclick="saveDNTTermsConfiguration()">Save Configuration</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ── CLIENT-SIDE SESSION TIMEOUT MONITOR ────────────────────── -->
+<script>
+(function() {
+  const TIMEOUT_MS = 300000; // 5 minutes
+  const PING_INTERVAL_MS = 60000; // 60 seconds
+  
+  let lastActivity = Date.now();
+  let lastPing = Date.now();
+  
+  function resetActivity() {
+    lastActivity = Date.now();
+  }
+  
+  // Register event listeners
+  const events = ['mousemove', 'mousedown', 'keypress', 'scroll', 'click', 'touchstart'];
+  events.forEach(name => {
+    document.addEventListener(name, resetActivity, { passive: true });
+  });
+  
+  // Periodically check session status
+  setInterval(function() {
+    const now = Date.now();
+    
+    // Check if client-side timeout reached
+    if (now - lastActivity >= TIMEOUT_MS) {
+      fetch('/logout').then(function() {
+        window.location.href = '/login?timeout=1';
+      }).catch(function() {
+        window.location.href = '/login?timeout=1';
+      });
+      return;
+    }
+    
+    // If active and due for ping, send keepalive
+    if (now - lastPing >= PING_INTERVAL_MS) {
+      lastPing = now;
+      fetch('/session-ping', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        }
+      })
+      .then(response => {
+        if (response.status === 401 || response.redirected) {
+          // Server says session is already expired or redirected to login
+          window.location.href = '/login?timeout=1';
+        }
+      })
+      .catch(err => {
+        console.error('Ping failed:', err);
+      });
+    }
+  }, 10000); // Check every 10 seconds
+})();
+</script>
 
 </body>
 </html>

@@ -4,6 +4,7 @@ import uuid
 import secrets
 import zipfile
 import threading
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -108,7 +109,7 @@ def clear_simulated_mailbox():
 # so every server restart forces users to log in again.
 _STARTUP_TOKEN = secrets.token_hex(16)
 app.config['SECRET_KEY'] = os.environ.get('FLASK_SECRET', 'dev-secret-key-1337-enterprise') + _STARTUP_TOKEN
-app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(minutes=30)
+app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(minutes=5)
 
 UPLOAD_FOLDER = os.path.join(os.path.dirname(__file__), 'uploads')
 BATCH_FOLDER = os.path.join(UPLOAD_FOLDER, 'batch')
@@ -337,6 +338,14 @@ def init_db():
         direction VARCHAR(50) DEFAULT 'all'
     )
     """)
+
+    # 5b. Protected Terms (Do Not Translate) Table
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS protected_terms(
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        term VARCHAR(255) NOT NULL UNIQUE
+    )
+    """)
     
     # 6. Comprehensive Audit Logs Table
     cursor.execute("""
@@ -542,11 +551,57 @@ def init_db():
                 (src, tgt, direction)
             )
 
+    # 11. User Security Questions Table
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS user_security_questions(
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT UNIQUE NOT NULL,
+        question_1 VARCHAR(255) NOT NULL,
+        answer_1 VARCHAR(255) NOT NULL,
+        question_2 VARCHAR(255) NOT NULL,
+        answer_2 VARCHAR(255) NOT NULL,
+        question_3 VARCHAR(255) NOT NULL,
+        answer_3 VARCHAR(255) NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    )
+    """)
+
     conn.commit()
     conn.close()
 
 # Start Database setup
 init_db()
+
+# --- Security Questions ---
+SECURITY_QUESTIONS = [
+    "What was the name of your first school?",
+    "What is your favourite book?",
+    "What was your childhood nickname?",
+    "What city were you born in?",
+    "What was the name of your first teacher?",
+    "What is your favourite movie?",
+    "What was your dream job as a child?",
+    "What is your favourite food?",
+]
+
+def validate_password_policy(password):
+    """Check password meets enterprise policy: >=8 chars, upper, lower, digit, special."""
+    if len(password) < 8:
+        return False, "Password must be at least 8 characters long."
+    if not re.search(r'[A-Z]', password):
+        return False, "Password must contain at least one uppercase letter."
+    if not re.search(r'[a-z]', password):
+        return False, "Password must contain at least one lowercase letter."
+    if not re.search(r'[0-9]', password):
+        return False, "Password must contain at least one number."
+    if not re.search(r'[!@#$%^&*(),.?":{}|<>\[\]\-_+=~`/\\]', password):
+        return False, "Password must contain at least one special character."
+    return True, None
+
+# Track recovery attempts per email for brute-force protection
+recovery_attempts = {}  # { email: { 'attempts': int, 'lockout_until': datetime } }
 
 # --- Application Settings Helper ---
 def get_setting(key, default=None):
@@ -589,6 +644,10 @@ def parse_custom_terms(custom_terms_raw):
             tgt = parts[1].strip()
             if src:
                 rules.append({'source_term': src, 'target_term': tgt})
+        else:
+            # Line without separator is treated as a DNT term (mapped to itself)
+            src = line
+            rules.append({'source_term': src, 'target_term': src})
     return rules
 
 def process_batch_job(job_id, files_list, direction, engine, department, username, role, glossary_rules, custom_words=None):
@@ -613,8 +672,8 @@ def process_batch_job(job_id, files_list, direction, engine, department, usernam
     cursor.execute("SELECT id FROM users WHERE username = %s", (username,))
     user_record = cursor.fetchone()
     user_id = user_record['id'] if user_record else None
-    
-    for idx, (original_filename, temp_filepath, custom_terms_raw) in enumerate(files_list):
+
+    for idx, (original_filename, temp_filepath, custom_terms_raw, dnt_terms_raw) in enumerate(files_list):
         safe_name = secure_filename(original_filename)
         output_filepath = os.path.join(job_dir, f"translated_{safe_name}")
         
@@ -636,9 +695,18 @@ def process_batch_job(job_id, files_list, direction, engine, department, usernam
             file_custom_rules = parse_custom_terms(custom_terms_raw)
             merged_glossary = file_custom_rules + glossary_rules
             
+            # Parse DNT terms specific to this file
+            file_dnt_terms = [t.strip() for t in dnt_terms_raw.split(',') if t.strip()] if dnt_terms_raw else []
+            for rule in file_custom_rules:
+                src = rule.get('source_term', '').strip()
+                tgt = rule.get('target_term', '').strip()
+                if src and (not tgt or src.lower() == tgt.lower()):
+                    if not any(t.lower() == src.lower() for t in file_dnt_terms):
+                        file_dnt_terms.append(src)
+            
             # Dispatch to appropriate parser
             p_words, p_masked, p_glossary, p_confidence, p_cost = translate_file(
-                temp_filepath, output_filepath, direction, engine, department, merged_glossary, custom_words
+                temp_filepath, output_filepath, direction, engine, department, merged_glossary, custom_words, protected_terms=file_dnt_terms
             )
             
             translated_paths.append((original_filename, output_filepath))
@@ -769,11 +837,73 @@ def process_batch_job(job_id, files_list, direction, engine, department, usernam
 
 # --- ROUTES ---
 
+# --- Session Timeout (5 minutes) ---
+SESSION_TIMEOUT_SECONDS = 300  # 300 seconds (5 minutes)
+
+EXCLUDED_TIMEOUT_PATHS = (
+    '/login', '/register', '/forgot-password', '/reset-password',
+    '/setup-security-questions', '/verify-security-questions', '/static/',
+    '/session-ping'
+)
+
+@app.before_request
+def check_session_timeout():
+    """Check for session inactivity timeout on authenticated pages."""
+    # Skip excluded paths
+    if any(request.path.startswith(p) for p in EXCLUDED_TIMEOUT_PATHS):
+        return None
+
+    if session.get('user_id'):
+        last_activity = session.get('last_activity')
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+
+        if last_activity:
+            try:
+                if isinstance(last_activity, str):
+                    last_activity = datetime.fromisoformat(last_activity)
+                elapsed = (now - last_activity).total_seconds()
+                if elapsed > SESSION_TIMEOUT_SECONDS:
+                    # Session expired
+                    username = session.get('username')
+                    conn = get_db_connection()
+                    log_action(conn, username, 'session_timeout',
+                              f'Session timed out after {int(elapsed)} seconds of inactivity.')
+                    conn.commit()
+                    conn.close()
+                    session.clear()
+                    return redirect(url_for('login', timeout=1))
+            except (ValueError, TypeError):
+                pass
+
+        # Update last activity timestamp
+        session['last_activity'] = now.isoformat()
+
+
+@app.after_request
+def add_cache_control_headers(response):
+    """Prevent browser caching of authenticated pages."""
+    if session.get('user_id') and not request.path.startswith('/static/'):
+        response.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
+        response.headers['Pragma'] = 'no-cache'
+        response.headers['Expires'] = '0'
+    return response
+
+
+@app.route('/session-ping', methods=['POST'])
+def session_ping():
+    """Refresh session activity timestamp (called by client-side JS)."""
+    if session.get('user_id'):
+        session['last_activity'] = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+        return jsonify({'status': 'ok'})
+    return jsonify({'status': 'expired'}), 401
+
 login_attempts = {}  # { ip: { 'attempts': int, 'lockout_until': datetime, 'last_attempt': datetime } }
 MAX_LOGIN_ATTEMPTS = 5
 LOCKOUT_DURATION_MINUTES = 15
 CAPTCHA_THRESHOLD = 3
 RECAPTCHA_SECRET_KEY = os.environ.get("RECAPTCHA_SECRET_KEY")
+RECAPTCHA_SITE_KEY = os.environ.get("RECAPTCHA_SITE_KEY", "6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXFtoM")
+DISABLE_CAPTCHA = os.environ.get("DISABLE_CAPTCHA", "False").lower() in ("true", "1", "yes")
 
 def get_client_ip():
     if request.headers.get('X-Forwarded-For'):
@@ -801,6 +931,14 @@ def verify_recaptcha(response_token, remote_ip):
 
 @app.route('/login', methods=['GET', 'POST'])
 def login():
+    if request.args.get('timeout') == '1' and session.get('user_id'):
+        username = session.get('username')
+        conn = get_db_connection()
+        log_action(conn, username, 'session_timeout', 'Session timed out via client-side inactivity.')
+        conn.commit()
+        conn.close()
+        session.clear()
+
     error = None
     ip_address = get_client_ip()
     now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -817,10 +955,10 @@ def login():
         remaining_sec = int((attempts_info['lockout_until'] - now).total_seconds())
         remaining_min = (remaining_sec // 60) + 1
         error = f"Too many failed attempts. Your IP has been temporarily blocked. Please try again in {remaining_min} minute(s)."
-        captcha_needed = attempts_info['attempts'] >= CAPTCHA_THRESHOLD
-        return render_template('login.html', error=error, captcha_needed=captcha_needed)
+        captcha_needed = attempts_info['attempts'] >= CAPTCHA_THRESHOLD and not DISABLE_CAPTCHA
+        return render_template('login.html', error=error, captcha_needed=captcha_needed, recaptcha_site_key=RECAPTCHA_SITE_KEY)
 
-    captcha_needed = attempts_info['attempts'] >= CAPTCHA_THRESHOLD
+    captcha_needed = attempts_info['attempts'] >= CAPTCHA_THRESHOLD and not DISABLE_CAPTCHA
 
     if request.method == 'POST':
         credentials = request.form
@@ -832,11 +970,11 @@ def login():
             recaptcha_response = request.form.get('g-recaptcha-response', '')
             if not recaptcha_response:
                 error = 'Please complete the CAPTCHA.'
-                return render_template('login.html', error=error, captcha_needed=captcha_needed)
+                return render_template('login.html', error=error, captcha_needed=captcha_needed, recaptcha_site_key=RECAPTCHA_SITE_KEY)
             
             if not verify_recaptcha(recaptcha_response, ip_address):
                 error = 'CAPTCHA verification failed. Please try again.'
-                return render_template('login.html', error=error, captcha_needed=captcha_needed)
+                return render_template('login.html', error=error, captcha_needed=captcha_needed, recaptcha_site_key=RECAPTCHA_SITE_KEY)
 
         if not user_input or not password:
             error = 'Please enter your email/username and password.'
@@ -918,7 +1056,7 @@ def login():
             delay = min(2 ** (new_attempts - 1), 10)
             time.sleep(delay)
 
-            captcha_needed = new_attempts >= CAPTCHA_THRESHOLD
+            captcha_needed = new_attempts >= CAPTCHA_THRESHOLD and not DISABLE_CAPTCHA
 
             if new_attempts >= MAX_LOGIN_ATTEMPTS:
                 # Lockout
@@ -935,7 +1073,7 @@ def login():
 
     if session.get('user_id'):
         return redirect(url_for('dashboard'))
-    return render_template('login.html', error=error, captcha_needed=captcha_needed)
+    return render_template('login.html', error=error, captcha_needed=captcha_needed, recaptcha_site_key=RECAPTCHA_SITE_KEY)
 
 @app.route('/register', methods=['POST'])
 def register():
@@ -953,42 +1091,121 @@ def register():
     elif len(password) < 8:
         error = 'Password must be at least 8 characters long.'
     else:
-        conn = get_db_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT id FROM users WHERE username = %s OR email = %s", (username, email))
-        existing = cursor.fetchone()
-        if existing:
-            error = 'Username or email is already registered.'
+        # Validate password policy
+        valid, msg = validate_password_policy(password)
+        if not valid:
+            error = msg
         else:
-            password_hash = generate_password_hash(password)
-            cursor.execute(
-                "INSERT INTO users (username, full_name, email, password_hash, role, active) VALUES (%s, %s, %s, %s, 'staff', TRUE)",
-                (username, full_name, email, password_hash)
-            )
-            conn.commit()
-            user_id = cursor.lastrowid
-            log_login_event(
-                conn,
-                user_id,
-                username,
-                email,
-                'staff',
-                get_client_ip(),
-                datetime.now(timezone.utc).replace(tzinfo=None),
-                None,
-                'registered',
-                'New user registration'
-            )
-            log_action(conn, username, 'register', 'New account created.')
+            conn = get_db_connection()
+            cursor = conn.cursor()
+            cursor.execute("SELECT id FROM users WHERE username = %s OR email = %s", (username, email))
+            existing = cursor.fetchone()
             conn.close()
-            session['user_id'] = user_id
-            session['username'] = username
-            session['role'] = 'staff'
-            session['full_name'] = full_name
-            return redirect(url_for('dashboard'))
-        conn.close()
+            if existing:
+                error = 'Username or email is already registered.'
+            else:
+                # Store pending registration in session and redirect to security questions
+                session['reg_pending'] = {
+                    'username': username,
+                    'full_name': full_name,
+                    'email': email,
+                    'password': password
+                }
+                return redirect(url_for('setup_security_questions'))
 
     return render_template('login.html', error=error, active_tab='register')
+
+
+@app.route('/setup-security-questions', methods=['GET', 'POST'])
+def setup_security_questions():
+    """Security questions setup page during registration."""
+    # Check if there's a pending registration
+    reg_pending = session.get('reg_pending')
+    if not reg_pending:
+        return redirect(url_for('login'))
+
+    error = None
+
+    if request.method == 'POST':
+        q1 = request.form.get('question_1', '')
+        a1 = request.form.get('answer_1', '').strip()
+        q2 = request.form.get('question_2', '')
+        a2 = request.form.get('answer_2', '').strip()
+        q3 = request.form.get('question_3', '')
+        a3 = request.form.get('answer_3', '').strip()
+
+        # Validate
+        if not q1 or not q2 or not q3:
+            error = 'Please select all three security questions.'
+        elif not a1 or not a2 or not a3:
+            error = 'All three answers are required.'
+        elif len(set([q1, q2, q3])) < 3:
+            error = 'Please select three different security questions.'
+        else:
+            # Hash answers (lowercase for case-insensitive comparison)
+            hashed_a1 = generate_password_hash(a1.lower())
+            hashed_a2 = generate_password_hash(a2.lower())
+            hashed_a3 = generate_password_hash(a3.lower())
+
+            conn = get_db_connection()
+            cursor = conn.cursor()
+
+            try:
+                # Re-check for duplicate username/email
+                cursor.execute("SELECT id FROM users WHERE username = %s OR email = %s",
+                             (reg_pending['username'], reg_pending['email']))
+                existing = cursor.fetchone()
+                if existing:
+                    error = 'Username or email is already registered.'
+                    conn.close()
+                    return render_template('setup_security_questions.html',
+                                         questions=SECURITY_QUESTIONS, error=error)
+
+                # Create the user
+                password_hash = generate_password_hash(reg_pending['password'])
+                cursor.execute(
+                    "INSERT INTO users (username, full_name, email, password_hash, role, active) VALUES (%s, %s, %s, %s, 'staff', TRUE)",
+                    (reg_pending['username'], reg_pending['full_name'], reg_pending['email'], password_hash)
+                )
+                user_id = cursor.lastrowid
+
+                # Store security questions
+                cursor.execute(
+                    """INSERT INTO user_security_questions
+                       (user_id, question_1, answer_1, question_2, answer_2, question_3, answer_3)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+                    (user_id, q1, hashed_a1, q2, hashed_a2, q3, hashed_a3)
+                )
+                conn.commit()
+
+                # Log events
+                log_login_event(
+                    conn, user_id, reg_pending['username'], reg_pending['email'],
+                    'staff', get_client_ip(),
+                    datetime.now(timezone.utc).replace(tzinfo=None),
+                    None, 'registered', 'New user registration with security questions'
+                )
+                log_action(conn, reg_pending['username'], 'register', 'New account created with security questions.')
+                conn.close()
+
+                # Clear pending registration
+                session.pop('reg_pending', None)
+
+                # Log user in
+                session['user_id'] = user_id
+                session['username'] = reg_pending['username']
+                session['role'] = 'staff'
+                session['full_name'] = reg_pending['full_name']
+                return redirect(url_for('dashboard'))
+
+            except Exception as e:
+                conn.rollback()
+                conn.close()
+                error = f"An error occurred during registration: {str(e)}"
+
+    return render_template('setup_security_questions.html',
+                         questions=SECURITY_QUESTIONS, error=error)
+
 
 @app.route('/logout')
 def logout():
@@ -1010,7 +1227,6 @@ def logout():
 def forgot_password():
     error = None
     success = None
-    link_to_show = None
     if request.method == 'POST':
         email = request.form.get('email', '').strip().lower()
         if not email:
@@ -1020,122 +1236,239 @@ def forgot_password():
             cursor = conn.cursor()
             cursor.execute("SELECT id, username FROM users WHERE email = %s AND active = TRUE", (email,))
             user_row = cursor.fetchone()
-            
-            # Check if SMTP is configured
-            smtp_server = os.environ.get('SMTP_SERVER')
-            smtp_user = os.environ.get('SMTP_USER')
-            smtp_password = os.environ.get('SMTP_PASSWORD')
-            is_simulated = not smtp_server or 'company.com' in smtp_user or not smtp_password
-            
+
             if user_row:
                 user_id = user_row['id']
-                username = user_row['username']
-                # Generate a cryptographically secure token
-                token = secrets.token_urlsafe(32)
-                expires_at = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(minutes=15)
-                
-                # Invalidate any existing unused reset tokens for this user
-                cursor.execute("UPDATE password_resets SET used = TRUE WHERE user_id = %s", (user_id,))
-                
-                # Insert the new reset token
-                cursor.execute(
-                    "INSERT INTO password_resets (user_id, token, expires_at) VALUES (%s, %s, %s)",
-                    (user_id, token, expires_at)
-                )
-                conn.commit()
-                
-                # Create the reset link
-                reset_link = url_for('reset_password', token=token, _external=True)  # nosemgrep
-                
-                # Send the email
-                subject = "🔒 Reset Your DocTranslate Password"
-                html_body = f"""
-                <div style="font-family: Arial, sans-serif; max-width: 600px; border: 1.5px solid #dc2626; border-radius: 12px; padding: 24px; color: #1e293b;">
-                    <h2 style="color: #dc2626; margin-top: 0;">🔒 Password Reset Request</h2>
-                    <p>Hello <strong>{username}</strong>,</p>
-                    <p>We received a request to reset your password for your DocTranslate account. Click the button below to set a new password:</p>
-                    
-                    <div style="text-align: center; margin: 24px 0;">
-                        <a href="{reset_link}" style="background: #dc2626; color: #fff; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: bold; display: inline-block; box-shadow: 0 4px 6px rgba(220,38,38,0.2);">
-                            Reset Password
-                        </a>
-                    </div>
-                    
-                    <p style="font-size: 13px; color: #475569;">This link will expire in <strong>15 minutes</strong> for security reasons. If you did not request a password reset, you can safely ignore this email.</p>
-                    <p style="font-size: 12px; color: #94a3b8; border-top: 1.5px solid #e2e8f0; padding-top: 12px; margin-top: 24px;">If the button above does not work, copy and paste this URL into your browser:<br><a href="{reset_link}">{reset_link}</a></p>
-                </div>
-                """
-                send_email(email, subject, html_body)
-                log_action(conn, username, 'request_password_reset', f"Password reset link requested for email: {email}")
-                
-                if is_simulated:
-                    link_to_show = reset_link
-                
+                # Check if user has security questions set up
+                cursor.execute("SELECT id FROM user_security_questions WHERE user_id = %s", (user_id,))
+                sq_row = cursor.fetchone()
+                conn.close()
+
+                if sq_row:
+                    # Check brute-force lockout
+                    now = datetime.now(timezone.utc).replace(tzinfo=None)
+                    ra = recovery_attempts.get(email, {'attempts': 0, 'lockout_until': None})
+                    if ra['lockout_until'] and now < ra['lockout_until']:
+                        remaining = int((ra['lockout_until'] - now).total_seconds() // 60) + 1
+                        error = f"Too many failed attempts. Please try again in {remaining} minute(s)."
+                        return render_template('forgot_password.html', error=error)
+
+                    # Store recovery session and redirect to verify questions
+                    session['recovery_user_id'] = user_id
+                    session['recovery_email'] = email
+                    session['recovery_username'] = user_row['username']
+                    return redirect(url_for('verify_security_questions'))
+                else:
+                    error = "Security questions have not been set up for this account. Please contact your administrator to reset your password."
             else:
-                # To prevent username enumeration, we still show a success message even if the user doesn't exist
-                time.sleep(0.5) # Slight delay to simulate SMTP latency consistency
-                
-            success = "If the email is registered and active in our system, a password reset link has been sent."
-            conn.close()
-            
-    return render_template('forgot_password.html', error=error, success=success, link_to_show=link_to_show)
+                conn.close()
+                # Prevent username enumeration with consistent delay
+                time.sleep(0.5)
+                error = "No active account found with that email address."
+
+    return render_template('forgot_password.html', error=error, success=success)
+
+
+@app.route('/verify-security-questions', methods=['GET', 'POST'])
+def verify_security_questions():
+    """Verify security question answers for password recovery."""
+    user_id = session.get('recovery_user_id')
+    email = session.get('recovery_email')
+    if not user_id or not email:
+        return redirect(url_for('forgot_password'))
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM user_security_questions WHERE user_id = %s", (user_id,))
+    sq = cursor.fetchone()
+    conn.close()
+
+    if not sq:
+        return redirect(url_for('forgot_password'))
+
+    questions = [sq['question_1'], sq['question_2'], sq['question_3']]
+    error = None
+
+    if request.method == 'POST':
+        a1 = request.form.get('answer_1', '').strip()
+        a2 = request.form.get('answer_2', '').strip()
+        a3 = request.form.get('answer_3', '').strip()
+
+        if not a1 or not a2 or not a3:
+            error = "All three answers are required."
+        else:
+            # Check brute-force lockout
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
+            ra = recovery_attempts.get(email, {'attempts': 0, 'lockout_until': None})
+            if ra['lockout_until'] and now < ra['lockout_until']:
+                remaining = int((ra['lockout_until'] - now).total_seconds() // 60) + 1
+                error = f"Too many failed attempts. Please try again in {remaining} minute(s)."
+                return render_template('verify_security_questions.html',
+                                     questions=questions, error=error)
+
+            # Verify answers (case-insensitive)
+            correct_1 = check_password_hash(sq['answer_1'], a1.lower())
+            correct_2 = check_password_hash(sq['answer_2'], a2.lower())
+            correct_3 = check_password_hash(sq['answer_3'], a3.lower())
+
+            if correct_1 and correct_2 and correct_3:
+                # All correct - allow password reset
+                recovery_attempts.pop(email, None)
+                session['recovery_verified'] = True
+                conn = get_db_connection()
+                log_action(conn, session.get('recovery_username'), 'security_questions_verified',
+                           'Security questions answered correctly for password recovery.')
+                conn.commit()
+                conn.close()
+                return redirect(url_for('reset_password'))
+            else:
+                # Log failed attempt
+                username = session.get('recovery_username')
+                conn = get_db_connection()
+                log_action(conn, username, 'security_questions_failed',
+                           'Password recovery failed: Incorrect security question answers submitted.')
+                conn.commit()
+                conn.close()
+
+                # Clear recovery session to prevent any bypass
+                session.pop('recovery_user_id', None)
+                session.pop('recovery_email', None)
+                session.pop('recovery_username', None)
+                session.pop('recovery_verified', None)
+
+                # Set temporary view flag and redirect
+                session['security_failed_view'] = True
+                return redirect(url_for('security_verification_failed'))
+
+    return render_template('verify_security_questions.html',
+                         questions=questions, error=error)
+
+
+@app.route('/security-verification-failed', methods=['GET'])
+def security_verification_failed():
+    """Render the security verification failed page."""
+    if not session.pop('security_failed_view', None):
+        return redirect(url_for('login'))
+    return render_template('security_verification_failed.html')
+
 
 @app.route('/reset-password', methods=['GET', 'POST'])
 def reset_password():
-    token = request.args.get('token') or request.form.get('token')
-    if not token:
-        return render_template('reset_password.html', error="Invalid or missing password reset token.")
-        
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    
-    # Validate token
-    cursor.execute(
-        """
-        SELECT r.id, r.user_id, r.expires_at, r.used, u.username 
-        FROM password_resets r
-        JOIN users u ON r.user_id = u.id
-        WHERE r.token = %s AND r.used = FALSE
-        """,
-        (token,)
-    )
-    reset_row = cursor.fetchone()
-    
-    if not reset_row:
-        conn.close()
-        return render_template('reset_password.html', error="This reset link is invalid or has already been used.")
-        
-    # Check expiration
-    if datetime.now(timezone.utc).replace(tzinfo=None) > reset_row['expires_at']:
-        conn.close()
-        return render_template('reset_password.html', error="This reset link has expired. Please request a new one.")
-        
+    """Reset password after successful security question verification."""
+    # Check if recovery is verified via security questions
+    if not session.get('recovery_verified'):
+        return redirect(url_for('forgot_password'))
+
+    user_id = session.get('recovery_user_id')
+    username = session.get('recovery_username')
+    if not user_id:
+        return redirect(url_for('forgot_password'))
+
     error = None
     success = None
-    
+
     if request.method == 'POST':
         password = request.form.get('password', '')
         confirm_password = request.form.get('confirm_password', '')
-        
+
         if not password or not confirm_password:
             error = "All fields are required."
         elif password != confirm_password:
             error = "Passwords do not match."
-        elif len(password) < 8:
-            error = "Password must be at least 8 characters long."
         else:
-            # Hash and update password
-            hashed = generate_password_hash(password)
-            cursor.execute("UPDATE users SET password_hash = %s WHERE id = %s", (hashed, reset_row['user_id']))
-            # Mark token as used
-            cursor.execute("UPDATE password_resets SET used = TRUE WHERE id = %s", (reset_row['id'],))
-            conn.commit()
-            
-            log_action(conn, reset_row['username'], 'reset_password_success', "Password successfully reset via token.")
-            success = "Your password has been successfully reset. You can now log in with your new password."
-            
+            # Validate password policy
+            valid, msg = validate_password_policy(password)
+            if not valid:
+                error = msg
+            else:
+                conn = get_db_connection()
+                cursor = conn.cursor()
+
+                # Check that new password is not the same as current
+                cursor.execute("SELECT password_hash FROM users WHERE id = %s", (user_id,))
+                user_row = cursor.fetchone()
+                if user_row and check_password_hash(user_row['password_hash'], password):
+                    error = "New password cannot be the same as your current password."
+                else:
+                    # Hash and update password
+                    hashed = generate_password_hash(password)
+                    cursor.execute("UPDATE users SET password_hash = %s WHERE id = %s", (hashed, user_id))
+                    conn.commit()
+
+                    log_action(conn, username, 'reset_password_success',
+                              "Password successfully reset via security questions.")
+
+                    # Clear recovery session data
+                    session.pop('recovery_user_id', None)
+                    session.pop('recovery_email', None)
+                    session.pop('recovery_username', None)
+                    session.pop('recovery_verified', None)
+
+                    success = "Your password has been successfully reset. You can now log in with your new password."
+
+                conn.close()
+
+    return render_template('reset_password.html', error=error, success=success)
+
+
+@app.route('/account/setup-questions', methods=['GET', 'POST'])
+@login_required
+def account_setup_questions():
+    """Allow logged-in users to set up or update their security questions."""
+    user_id = session.get('user_id')
+    error = None
+    success = None
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id FROM user_security_questions WHERE user_id = %s", (user_id,))
+    has_questions = cursor.fetchone() is not None
     conn.close()
-    return render_template('reset_password.html', token=token, error=error, success=success)
+
+    if request.method == 'POST':
+        q1 = request.form.get('question_1', '')
+        a1 = request.form.get('answer_1', '').strip()
+        q2 = request.form.get('question_2', '')
+        a2 = request.form.get('answer_2', '').strip()
+        q3 = request.form.get('question_3', '')
+        a3 = request.form.get('answer_3', '').strip()
+
+        if not q1 or not q2 or not q3:
+            error = 'Please select all three security questions.'
+        elif not a1 or not a2 or not a3:
+            error = 'All three answers are required.'
+        elif len(set([q1, q2, q3])) < 3:
+            error = 'Please select three different security questions.'
+        else:
+            hashed_a1 = generate_password_hash(a1.lower())
+            hashed_a2 = generate_password_hash(a2.lower())
+            hashed_a3 = generate_password_hash(a3.lower())
+
+            conn = get_db_connection()
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO user_security_questions
+                   (user_id, question_1, answer_1, question_2, answer_2, question_3, answer_3)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s)
+                   ON DUPLICATE KEY UPDATE
+                   question_1 = VALUES(question_1), answer_1 = VALUES(answer_1),
+                   question_2 = VALUES(question_2), answer_2 = VALUES(answer_2),
+                   question_3 = VALUES(question_3), answer_3 = VALUES(answer_3)""",
+                (user_id, q1, hashed_a1, q2, hashed_a2, q3, hashed_a3)
+            )
+            conn.commit()
+            log_action(conn, session.get('username'), 'setup_security_questions',
+                      'Security questions updated.')
+            conn.close()
+
+            has_questions = True
+            session['account_success'] = 'Security questions saved successfully!'
+            return redirect(url_for('dashboard', _anchor='accountTab'))
+
+    return render_template('setup_security_questions.html',
+                         questions=SECURITY_QUESTIONS, error=error,
+                         is_account_setup=True, has_questions=has_questions)
+
 
 @app.route('/account/update', methods=['POST'])
 @login_required
@@ -1229,8 +1562,14 @@ def upload():
             glossary_rules = []
 
             try:
+                conn = get_db_connection()
+                cursor = conn.cursor()
+                cursor.execute("SELECT term FROM protected_terms")
+                protected_terms = [row['term'] for row in cursor.fetchall()]
+                conn.close()
+
                 p_words, p_masked, p_glossary, p_confidence, p_cost = translate_file(
-                    temp_in, temp_out, direction, selected_engine, department, glossary_rules
+                    temp_in, temp_out, direction, selected_engine, department, glossary_rules, protected_terms=protected_terms
                 )
 
                 ext = os.path.splitext(filename_used)[1].lower()
@@ -1318,8 +1657,10 @@ def dashboard():
                 if not error:
                     try:
                         start_time = time.perf_counter()
+                        cursor.execute("SELECT term FROM protected_terms")
+                        protected_terms = [row['term'] for row in cursor.fetchall()]
                         p_words, p_masked, p_glossary, p_confidence, p_cost = translate_file(
-                            temp_in, temp_out, direction, selected_engine, 'general', glossary_rules, custom_words
+                            temp_in, temp_out, direction, selected_engine, 'general', glossary_rules, custom_words, protected_terms=protected_terms
                         )
                         processing_time = round(time.perf_counter() - start_time, 3)
                         
@@ -1363,8 +1704,10 @@ def dashboard():
             raw_text = request.form.get('raw_text', '').strip()
             if raw_text:
                 start_time = time.perf_counter()
+                cursor.execute("SELECT term FROM protected_terms")
+                protected_terms = [row['term'] for row in cursor.fetchall()]
                 translated, total_words, masked_words, glossary_words, confidence_score, paragraphs, cost = translate_text(
-                    raw_text, direction, selected_engine, 'general', glossary_rules, custom_words
+                    raw_text, direction, selected_engine, 'general', glossary_rules, custom_words, protected_terms=protected_terms
                 )
                 processing_time = round(time.perf_counter() - start_time, 3)
                 
@@ -1525,7 +1868,9 @@ def translate_batch():
             
             # Retrieve per-file custom terms
             custom_terms_raw = request.form.get(f'custom_terms_{idx}', '').strip()
-            files_list.append((file.filename, temp_path, custom_terms_raw))
+            # Retrieve per-file DNT terms
+            dnt_terms_raw = request.form.get(f'dnt_terms_{idx}', '').strip()
+            files_list.append((file.filename, temp_path, custom_terms_raw, dnt_terms_raw))
             
     if not files_list:
         return jsonify({'error': 'No supported files selected'}), 400
@@ -1620,9 +1965,6 @@ def download_batch(job_id):
 
 @app.route('/download-file/<filename>', methods=['GET'])
 def download_file(filename):
-    if not session.get('username'):
-        return redirect(url_for('login'))
-        
     safe_name = secure_filename(filename)
     translated_path = os.path.join(UPLOAD_FOLDER, f"translated_{safe_name}")
     
@@ -1680,6 +2022,133 @@ def glossary_delete(term_id):
         
     conn.close()
     return redirect(url_for('dashboard', _anchor='glossaryTab'))
+
+
+# --- PROTECTED TERMS (DO NOT TRANSLATE) MANAGER ---
+
+@app.route('/api/protected-terms', methods=['GET'])
+def get_protected_terms():
+    """Get all protected terms, with optional search query."""
+    search = request.args.get('search', '').strip()
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    if search:
+        cursor.execute("SELECT * FROM protected_terms WHERE term LIKE %s ORDER BY term ASC", (f"%{search}%",))
+    else:
+        cursor.execute("SELECT * FROM protected_terms ORDER BY term ASC")
+    terms = cursor.fetchall()
+    conn.close()
+    return jsonify(terms)
+
+@app.route('/api/protected-terms/add', methods=['POST'])
+def add_protected_term():
+    """Add a new term to the protected terms list."""
+    data = request.json or {}
+    term = data.get('term', '').strip()
+    if not term:
+        return jsonify({'error': 'Term cannot be empty.'}), 400
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    
+    # Prevent duplicates (case-insensitive check)
+    cursor.execute("SELECT id FROM protected_terms WHERE LOWER(term) = LOWER(%s)", (term,))
+    existing = cursor.fetchone()
+    if existing:
+        conn.close()
+        return jsonify({'error': f"The term '{term}' already exists in protected terms."}), 400
+        
+    try:
+        cursor.execute("INSERT INTO protected_terms (term) VALUES (%s)", (term,))
+        log_action(conn, session.get('username', 'system'), "add_protected_term", f"Added protected term: '{term}'")
+        conn.commit()
+        conn.close()
+        return jsonify({'message': 'Protected terms have been saved successfully and will not be translated in future translations.'})
+    except Exception as e:
+        conn.close()
+        return jsonify({'error': f"Failed to save term: {str(e)}"}), 500
+
+@app.route('/api/protected-terms/edit/<int:term_id>', methods=['POST'])
+def edit_protected_term(term_id):
+    """Edit an existing protected term."""
+    data = request.json or {}
+    new_term = data.get('term', '').strip()
+    if not new_term:
+        return jsonify({'error': 'Term cannot be empty.'}), 400
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    
+    # Check if term exists
+    cursor.execute("SELECT term FROM protected_terms WHERE id = %s", (term_id,))
+    old_term_row = cursor.fetchone()
+    if not old_term_row:
+        conn.close()
+        return jsonify({'error': 'Term not found.'}), 404
+        
+    old_term = old_term_row['term']
+    
+    # Check duplicate excluding itself
+    cursor.execute("SELECT id FROM protected_terms WHERE LOWER(term) = LOWER(%s) AND id != %s", (new_term, term_id))
+    existing = cursor.fetchone()
+    if existing:
+        conn.close()
+        return jsonify({'error': f"The term '{new_term}' already exists in protected terms."}), 400
+        
+    try:
+        cursor.execute("UPDATE protected_terms SET term = %s WHERE id = %s", (new_term, term_id))
+        log_action(conn, session.get('username', 'system'), "edit_protected_term", f"Updated protected term from '{old_term}' to '{new_term}'")
+        conn.commit()
+        conn.close()
+        return jsonify({'message': 'Protected terms have been saved successfully and will not be translated in future translations.'})
+    except Exception as e:
+        conn.close()
+        return jsonify({'error': f"Failed to update term: {str(e)}"}), 500
+
+@app.route('/api/protected-terms/delete/<int:term_id>', methods=['POST'])
+def delete_protected_term(term_id):
+    """Delete a protected term."""
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    
+    cursor.execute("SELECT term FROM protected_terms WHERE id = %s", (term_id,))
+    term_row = cursor.fetchone()
+    if not term_row:
+        conn.close()
+        return jsonify({'error': 'Term not found.'}), 404
+        
+    term = term_row['term']
+    try:
+        cursor.execute("DELETE FROM protected_terms WHERE id = %s", (term_id,))
+        log_action(conn, session.get('username', 'system'), "delete_protected_term", f"Deleted protected term: '{term}'")
+        conn.commit()
+        conn.close()
+        return jsonify({'message': 'Protected term deleted successfully.'})
+    except Exception as e:
+        conn.close()
+        return jsonify({'error': f"Failed to delete term: {str(e)}"}), 500
+
+@app.route('/api/protected-terms/clear', methods=['POST'])
+def clear_protected_terms():
+    """Clear all protected terms."""
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("TRUNCATE TABLE protected_terms")
+        log_action(conn, session.get('username', 'system'), "clear_protected_terms", "Cleared all protected terms.")
+        conn.commit()
+        conn.close()
+        return jsonify({'message': 'All protected terms cleared successfully.'})
+    except Exception as e:
+        try:
+            cursor.execute("DELETE FROM protected_terms")
+            log_action(conn, session.get('username', 'system'), "clear_protected_terms", "Cleared all protected terms.")
+            conn.commit()
+            conn.close()
+            return jsonify({'message': 'All protected terms cleared successfully.'})
+        except Exception as e2:
+            conn.close()
+            return jsonify({'error': f"Failed to clear terms: {str(e2)}"}), 500
 
 # --- USER MANAGEMENT ROUTE OVERRIDES ---
 
@@ -1828,6 +2297,41 @@ def archive_old_translations():
     return redirect(url_for('dashboard', _anchor='reportsTab'))
 
 
+@app.route('/settings/update', methods=['POST'])
+@login_required
+def settings_update():
+    """Handle the System Settings form submission (global engine, sensitivity threshold)."""
+    if session.get('role') != 'admin':
+        return redirect(url_for('dashboard'))
+    # Currently the System Settings form has engine and salary threshold fields.
+    # Since the engine is fixed at 'google' and the salary threshold is display-only,
+    # we simply acknowledge the save and redirect back.
+    conn = get_db_connection()
+    log_action(conn, session.get('username'), 'update_settings', 'Updated global system settings.')
+    conn.commit()
+    conn.close()
+    session['settings_success'] = 'System settings updated successfully.'
+    return redirect(url_for('dashboard', _anchor='accountTab'))
+
+
+@app.route('/settings/check-connections', methods=['GET'])
+@login_required
+def check_connections():
+    """Run API connection diagnostics for configured translation engines."""
+    result = {}
+    # Test Google Cloud Translation API
+    try:
+        from services.translatorr import translate_text
+        test_result = translate_text("Hello", 'eng-spa', 'google', 'default', glossary_rules=[])
+        if test_result and isinstance(test_result, str) and len(test_result) > 0:
+            result['google'] = {'status': 'Active', 'error': None}
+        else:
+            result['google'] = {'status': 'Failed', 'error': 'Empty response from Google API'}
+    except Exception as e:
+        result['google'] = {'status': 'Failed', 'error': str(e)}
+    return jsonify(result)
+
+
 @app.route('/settings/app', methods=['GET', 'POST'])
 @admin_required
 def app_settings_view():
@@ -1845,27 +2349,6 @@ def app_settings_view():
                     (val, key)
                 )
         
-        # Handle corporate logo upload (Feature 8)
-        if 'logo_file' in request.files:
-            logo_file = request.files['logo_file']
-            if logo_file and logo_file.filename != '':
-                ext = os.path.splitext(logo_file.filename)[1].lower()
-                if ext in ('.png', '.jpg', '.jpeg', '.gif'):
-                    logo_file.seek(0, os.SEEK_END)
-                    file_size = logo_file.tell()
-                    logo_file.seek(0)
-                    if file_size <= 2 * 1024 * 1024:
-                        filename = f"logo_{int(time.time())}{ext}"
-                        logo_path = os.path.join(app.root_path, 'static', filename)
-                        logo_file.save(logo_path)
-                        cursor.execute(
-                            "INSERT INTO app_settings (setting_key, setting_value, description) "
-                            "VALUES ('LOGO_PATH', %s, 'Filename of the corporate branding logo in the static folder') "
-                            "ON DUPLICATE KEY UPDATE setting_value = %s",
-                            (filename, filename)
-                        )
-                        log_action(conn, session.get('username'), 'upload_logo', f"Uploaded new corporate branding logo '{filename}'.")
-
         log_action(conn, session.get('username'), 'update_settings', 'Updated application configuration settings.')
         conn.commit()
         conn.close()

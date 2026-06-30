@@ -201,10 +201,44 @@ def real_translate_engine(text, direction, engine='google'):
     else:
         raise ValueError(f"Unsupported translation engine: '{engine}'. Only Google is available.")
 
-def translate_text(text, direction, engine='google', department='default', glossary_rules=None, custom_words=None):
+def mask_dnt_terms(text, protected_terms, p_idx):
+    """Detect DNT terms case-insensitively, mask them, and preserve original casing."""
+    p_dnt_count = 0
+    dnt_mapping = {}
+    masked_text = text
+    
+    if not protected_terms:
+        return masked_text, dnt_mapping, p_dnt_count
+        
+    # Sort protected terms by length descending to match longest first
+    sorted_terms = sorted(protected_terms, key=len, reverse=True)
+    
+    for idx, term in enumerate(sorted_terms):
+        term = term.strip()
+        if not term:
+            continue
+            
+        # Smart boundary matching: only use \b if starting/ending is alphanumeric or underscore
+        start_boundary = r'\b' if term[0].isalnum() or term[0] == '_' else ''
+        end_boundary = r'\b' if term[-1].isalnum() or term[-1] == '_' else ''
+        pattern = re.compile(f"{start_boundary}{re.escape(term)}{end_boundary}", re.IGNORECASE)
+        
+        matches = pattern.findall(masked_text)
+        if matches:
+            for match in set(matches):
+                placeholder = f"[DNT_TERM_{p_idx}_{idx}]"
+                dnt_mapping[placeholder] = match
+                masked_text = re.sub(f"{start_boundary}{re.escape(match)}{end_boundary}", placeholder, masked_text)
+                p_dnt_count += len(matches)
+                
+    return masked_text, dnt_mapping, p_dnt_count
+
+def translate_text(text, direction, engine='google', department='default', glossary_rules=None, custom_words=None, protected_terms=None):
     """Perform secure translation with PII masking and quality analytics."""
     if glossary_rules is None:
         glossary_rules = []
+    if protected_terms is None:
+        protected_terms = []
         
     orig_paragraphs = text.split('\n\n')
     translated_paragraphs = []
@@ -218,20 +252,24 @@ def translate_text(text, direction, engine='google', department='default', gloss
         if not p.strip():
             continue
             
-        # 1. Mask PII
-        masked_p, mapping, p_masked_count = mask_pii(p, custom_words)
-        total_masked += p_masked_count
+        # 1. Mask Do Not Translate (DNT) terms first (highest priority)
+        masked_p, dnt_mapping, p_dnt_count = mask_dnt_terms(p, protected_terms, p_idx)
         
-        # Apply glossary rules using placeholder preservation
+        # 2. Apply glossary rules using placeholder preservation
         masked_p, glossary_mapping, p_glossary_count = apply_glossary_rules(masked_p, glossary_rules, p_idx)
         total_glossary += p_glossary_count
+
+        # 3. Mask PII
+        masked_p, mapping, p_masked_count = mask_pii(masked_p, custom_words)
+        total_masked += p_masked_count
         
-        # 2. Translate masked text using selected engine via deep-translator
+        # 3. Translate masked text using selected engine via deep-translator
         translated_p = real_translate_engine(masked_p, direction, engine)
         
-        # 3. Unmask glossary terms and original values
+        # 4. Unmask glossary terms and original values
         translated_p = restore_pii(translated_p, glossary_mapping)
-        final_p = restore_pii(translated_p, mapping)
+        translated_p = restore_pii(translated_p, mapping)
+        final_p = restore_pii(translated_p, dnt_mapping)
         translated_paragraphs.append(final_p)
         
         # 4. Analytics & Terminology Warnings
