@@ -10,3 +10,4 @@ truststore
 reportlab
 Werkzeug
 spacy
+gunicorn

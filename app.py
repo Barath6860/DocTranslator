@@ -104,14 +104,22 @@ def clear_simulated_mailbox():
     """Clear simulated mailbox (no-op)."""
     pass
 
-# Generate a unique token each time the server starts.
-# This invalidates all old browser session cookies automatically,
-# so every server restart forces users to log in again.
-_STARTUP_TOKEN = secrets.token_hex(16)
-app.config['SECRET_KEY'] = os.environ.get('FLASK_SECRET', 'dev-secret-key-1337-enterprise') + _STARTUP_TOKEN
-app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(minutes=5)
+DEPLOYED = (
+    os.environ.get("DOCTRANSLATE_DEPLOYED") == "1"
+    or bool(os.environ.get("RAILWAY_ENVIRONMENT_ID"))
+)
+flask_secret = os.environ.get("FLASK_SECRET")
+if DEPLOYED and not flask_secret:
+    raise RuntimeError("Set FLASK_SECRET before starting the deployed app.")
 
-UPLOAD_FOLDER = os.path.join(os.path.dirname(__file__), 'uploads')
+app.config.update(
+    SECRET_KEY=flask_secret if DEPLOYED else (flask_secret or "") + secrets.token_hex(16),
+    SESSION_COOKIE_SECURE=DEPLOYED,
+    SESSION_COOKIE_SAMESITE="Lax",
+    PERMANENT_SESSION_LIFETIME=timedelta(minutes=5),
+)
+
+UPLOAD_FOLDER = os.environ.get("UPLOAD_DIR") or os.path.join(os.path.dirname(__file__), "uploads")
 BATCH_FOLDER = os.path.join(UPLOAD_FOLDER, 'batch')
 os.makedirs(BATCH_FOLDER, exist_ok=True)
 
@@ -161,9 +169,12 @@ def get_db_connection(use_db=True):
     password = os.environ.get('MYSQL_PASSWORD') or os.environ.get('DB_PASSWORD')
     db = os.environ.get('MYSQL_DB', 'doctranslate')
     
+    port = int(os.environ.get("MYSQL_PORT", "3306"))
+
     if use_db:
         return pymysql.connect(
             host=host,
+            port=port,
             user=user,
             password=password,
             database=db,
@@ -172,6 +183,7 @@ def get_db_connection(use_db=True):
     else:
         return pymysql.connect(
             host=host,
+            port=port,
             user=user,
             password=password,
             cursorclass=CompatibleDictCursor
@@ -522,20 +534,21 @@ def init_db():
         )
         """)
 
-    # Seed Initial Enterprise Users (Guest role removed — minimum role is Staff)
-    initial_users = [
-        ('AdminUser',   'Admin User',   'admin@company.com',    'admin'),
-        ('ManagerUser', 'Manager User', 'manager@company.com',  'manager'),
-        ('StaffUser',   'Staff User',   'staff@company.com',    'staff'),
-        ('JohnDoe',     'John Doe',     'john.doe@company.com', 'staff'),
-        ('SalesAgent',  'Sales Agent',  'sales@company.com',    'staff'),
-    ]
-    for username, full_name, email, role in initial_users:
-        cursor.execute(
-            "INSERT IGNORE INTO users (username, full_name, email, role, password_hash, active) VALUES (%s, %s, %s, %s, %s, TRUE)",
-            (username, full_name, email, role, generate_password_hash('password'))
-        )
-        
+    # Legacy seed accounts are for local development only.
+    if not DEPLOYED:
+        initial_users = [
+            ('AdminUser',   'Admin User',   'admin@company.com',    'admin'),
+            ('ManagerUser', 'Manager User', 'manager@company.com',  'manager'),
+            ('StaffUser',   'Staff User',   'staff@company.com',    'staff'),
+            ('JohnDoe',     'John Doe',     'john.doe@company.com', 'staff'),
+            ('SalesAgent',  'Sales Agent',  'sales@company.com',    'staff'),
+        ]
+        for username, full_name, email, role in initial_users:
+            cursor.execute(
+                "INSERT IGNORE INTO users (username, full_name, email, role, password_hash, active) VALUES (%s, %s, %s, %s, %s, TRUE)",
+                (username, full_name, email, role, generate_password_hash('password'))
+            )
+
     # Seed Sample Glossary Terms
     sample_glossary = [
         ('WebLogic', '', 'all'),  # Do Not Translate
@@ -573,6 +586,11 @@ def init_db():
 
 # Start Database setup
 init_db()
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
 
 # --- Security Questions ---
 SECURITY_QUESTIONS = [
@@ -3046,5 +3064,9 @@ def api_analytics_kpis():
 
 
 if __name__ == "__main__":
-    # Run on port 8082 which is free from system/reserved conflicts
-    app.run(debug=False, host='127.0.0.1', port=8082, use_reloader=False)
+    app.run(
+        debug=False,
+        host="0.0.0.0" if DEPLOYED else "127.0.0.1",
+        port=int(os.environ.get("PORT", "8082")),
+        use_reloader=False,
+    )

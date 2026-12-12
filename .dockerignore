@@ -1,0 +1,11 @@
+**
+!Dockerfile
+!requirements.txt
+!app.py
+!mask_words.properties
+!services/
+!services/*.py
+!static/
+!static/**
+!templates/
+!templates/**

@@ -1,0 +1,18 @@
+FROM python:3.12-slim
+
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+WORKDIR /app
+
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt \
+    && python -m spacy download en_core_web_sm
+
+COPY app.py mask_words.properties ./
+COPY services/ services/
+COPY static/ static/
+COPY templates/ templates/
+
+RUN mkdir -p /app/uploads && chown 10001:10001 /app/uploads
+USER 10001:10001
+
+CMD ["sh", "-c", "exec gunicorn --bind 0.0.0.0:${PORT:-8080} --workers 1 --threads 4 --timeout 120 --access-logfile - app:app"]
