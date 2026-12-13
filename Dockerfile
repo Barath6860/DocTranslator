@@ -7,7 +7,8 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt \
     && pip install --no-cache-dir ctranslate2==4.7.1 sentencepiece==0.2.1 \
-    && python -m spacy download en_core_web_sm
+    && python -m spacy download en_core_web_sm \
+    && python -m spacy download es_core_news_sm
 
 COPY app.py mask_words.properties ./
 COPY services/ services/

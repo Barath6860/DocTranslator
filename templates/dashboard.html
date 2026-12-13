@@ -659,7 +659,7 @@
                 <i class="bi bi-file-earmark-arrow-up" style="font-size: 24px; margin-bottom: 4px;"></i>
                 <div class="drop-title" id="dropLabel" style="font-size: 13px;">Upload Document</div>
                 <div class="drop-sub" style="font-size: 11px; margin-top: 2px;">Drag or select a PDF, Word, Excel, or Text file</div>
-                <input type="file" id="mainFileInput" name="document" accept=".docx,.xls,.xlsx,.txt,.csv,.pdf" style="display:none;">
+                <input type="file" id="mainFileInput" name="document" accept=".docx,.xlsx,.txt,.csv,.pdf" style="display:none;">
               </div>
             </div>
 
@@ -708,8 +708,8 @@
           <div class="drop-zone" id="batchDropZone" style="height: 125px; display: flex; flex-direction: column; justify-content: center; align-items: center; padding: 12px 15px; margin-bottom: 8px;">
             <i class="bi bi-files" style="font-size: 24px; margin-bottom: 4px;"></i>
             <div class="drop-title" id="batchDropLabel" style="font-size: 13px;">Select or drop documents here</div>
-            <div class="drop-sub" style="font-size: 11px; margin-top: 2px;">Select multiple docs (Max 200MB/file)</div>
-            <input type="file" id="batchFileInput" multiple accept=".docx,.xls,.xlsx,.txt,.csv,.pdf" style="display:none;">
+            <div class="drop-sub" style="font-size: 11px; margin-top: 2px;">Select multiple documents{% if config.MAX_CONTENT_LENGTH %} ({{ config.MAX_CONTENT_LENGTH // (1024 * 1024) }} MB total request limit){% endif %}</div>
+            <input type="file" id="batchFileInput" multiple accept=".docx,.xlsx,.txt,.csv,.pdf" style="display:none;">
           </div>
           
           <div class="row g-2 mb-3">
@@ -2192,12 +2192,8 @@
   document.addEventListener('DOMContentLoaded', () => {
     // 1. Restore translator tab from localStorage or default to text
     const activeTab = localStorage.getItem('activeTranslatorTab') || 'text';
-    {% if filename_used and filename_used != "Text Input" and filename_used != "Text Box Input" %}
+    {% if download_filename %}
       switchTranslatorTab('document');
-      const docStatus = document.getElementById('documentStatus');
-      if (docStatus) {
-        docStatus.innerHTML = `<strong>Translation complete!</strong><br><span class="text-primary font-bold">{{ filename_used }}</span> is ready.`;
-      }
     {% else %}
       switchTranslatorTab(activeTab);
     {% endif %}
@@ -2503,23 +2499,7 @@
     // ── END CHARTS ─────────────────────────────────────────────────────────────
 
     // Check if single text translation output had paragraph score data
-    const pData = [
-      {% if paragraphs %}
-        {% for p in paragraphs %}
-        {
-          source: `{{ p.source | safe }}`,
-          target: `{{ p.target | safe }}`,
-          score: {{ p.score }},
-          low: {% if p.low_confidence %}true{% else %}false{% endif %},
-          flags: [
-            {% for flg in p.flags %}
-            "{{ flg }}",
-            {% endfor %}
-          ]
-        },
-        {% endfor %}
-      {% endif %}
-    ];
+    const pData = {{ paragraphs | tojson }};
 
     // Populate interactive reviewers
     if (pData.length > 0) {
@@ -2528,22 +2508,25 @@
       
       pData.forEach(p => {
         if (!p.source.trim()) return;
-        const lowClass = p.low ? 'low-confidence' : '';
-        const badgeClass = p.low ? 'score-low' : 'score-high';
-        
-        let flagList = p.flags.map(f => `<li>&bull; ${f}</li>`).join('');
-        let flagContainer = p.flags.length > 0 ? `<div style="font-size:10px; color:#a16207; margin-top:6px;"><ul>${flagList}</ul></div>` : '';
-        
-        panel.innerHTML += `
-          <div class="p-review-card ${lowClass}">
-            <div class="p-source">${p.source}</div>
-            <div class="p-target">${p.target}</div>
-            <div class="d-flex justify-content-between align-items-center">
-              <span class="p-score-badge ${badgeClass}">Accuracy: ${p.score}%</span>
-              ${flagContainer}
-            </div>
-          </div>
-        `;
+        const card = document.createElement('div');
+        card.className = p.low_confidence ? 'p-review-card low-confidence' : 'p-review-card';
+        card.innerHTML = '<div class="p-source"></div><div class="p-target"></div><span class="p-score-badge"></span>';
+        card.querySelector('.p-source').textContent = p.source;
+        card.querySelector('.p-target').textContent = p.target;
+        const badge = card.querySelector('.p-score-badge');
+        badge.classList.add(p.low_confidence ? 'score-low' : 'score-high');
+        badge.textContent = `Accuracy: ${p.score}%`;
+        if (p.flags.length) {
+          const flags = document.createElement('ul');
+          flags.className = 'small text-warning-emphasis mt-2 mb-0';
+          for (const flag of p.flags) {
+            const item = document.createElement('li');
+            item.textContent = flag;
+            flags.append(item);
+          }
+          card.append(flags);
+        }
+        panel.append(card);
       });
       
     }
@@ -2559,20 +2542,20 @@
       
       // Put text into raw output
       const rawOut = document.getElementById('rawOutputBox');
-      if (rawOut) rawOut.value = `{{ translated | safe }}`;
+      if (rawOut) rawOut.value = {{ translated | tojson }};
     {% endif %}
 
     // Configure single file download button if a document was translated
-    {% if filename_used and filename_used != "Text Input" and filename_used != "Text Box Input" %}
+    {% if download_filename %}
       const docStatusSummary = document.getElementById('documentStatus');
       if (docStatusSummary) {
-        docStatusSummary.innerHTML = `<strong>{{ filename_used }}</strong> translated successfully.<br>Confidence Score: <strong>{{ confidence_score }}%</strong>`;
+        docStatusSummary.textContent = {{ (filename_used ~ ' translated successfully. Confidence Score: ' ~ confidence_score ~ '%') | tojson }};
       }
       const downloadBtn = document.getElementById('btnDownloadDocument');
       if (downloadBtn) {
         downloadBtn.style.display = 'inline-block';
         downloadBtn.onclick = () => {
-          window.location.href = `/download-file/${encodeURIComponent("{{ filename_used }}")}`;
+          window.location.href = {{ url_for('download_file', filename=download_filename) | tojson }};
         };
       }
     {% endif %}

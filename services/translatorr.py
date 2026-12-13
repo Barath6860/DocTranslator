@@ -5,17 +5,20 @@ Provides text translation, PII masking, and engine display helpers.
 
 import re
 import os
+from functools import lru_cache
 from services.glossary import apply_glossary_rules
 from services.offline_translation import translate_offline
 from deep_translator import GoogleTranslator
 
-# Load spaCy NER model safely for automatic brand/org/product detection
-nlp = None
-try:
-    import spacy
-    nlp = spacy.load("en_core_web_sm")
-except Exception as _spacy_err:
-    print(f"[translatorr] spaCy NER loading failed ({_spacy_err}); auto brand masking disabled.")
+@lru_cache(maxsize=2)
+def load_entity_model(source_language):
+    try:
+        import spacy
+        model = "es_core_news_sm" if source_language == "es" else "en_core_web_sm"
+        return spacy.load(model)
+    except (ImportError, OSError) as error:
+        print(f"[translatorr] Brand masking model unavailable for {source_language}: {error}")
+        return None
 
 # ── SSL fix for Windows corporate networks ───────────────────────────────────
 # On Windows, IT installs custom root CAs (e.g. TLS-inspection proxy certs) into
@@ -64,7 +67,7 @@ UNUSUAL_TERMS = {
     'audit': 'Compliance tracking & auditing system'
 }
 
-def mask_pii(text, custom_words=None):
+def mask_pii(text, custom_words=None, source_language="en"):
     """Detect names, emails, phone numbers, ID numbers, salaries and custom words and mask them."""
     mapping = {}
     masked_text = text
@@ -76,10 +79,15 @@ def mask_pii(text, custom_words=None):
         all_custom_words.extend(custom_words)
 
     # Automatically detect brand names, organizations, and products using spaCy NER
+    nlp = load_entity_model(source_language)
     if nlp is not None:
         try:
             doc = nlp(text)
-            auto_detected = [ent.text for ent in doc.ents if ent.label_ in ("ORG", "PRODUCT")]
+            auto_detected = [
+                entity.text for entity in doc.ents
+                if entity.label_ in ("ORG", "PRODUCT")
+                and any(char.isupper() for char in entity.text)
+            ]
             all_custom_words.extend(auto_detected)
         except Exception as _ner_err:
             print(f"[translatorr] spaCy NER brand extraction failed ({_ner_err})")
@@ -243,7 +251,7 @@ def translate_text(text, direction, engine='google', department='default', gloss
     if protected_terms is None:
         protected_terms = []
         
-    orig_paragraphs = text.split('\n\n')
+    orig_paragraphs = re.split(r"((?:\r\n|\r(?!\n)|\n){2,})", text)
     translated_paragraphs = []
     paragraphs_meta = []
     
@@ -251,8 +259,10 @@ def translate_text(text, direction, engine='google', department='default', gloss
     total_masked = 0
     total_glossary = 0
     
+    source_language = "es" if direction in ("spa-eng", "es-en") else "en"
     for p_idx, p in enumerate(orig_paragraphs):
         if not p.strip():
+            translated_paragraphs.append(p)
             continue
             
         # 1. Mask Do Not Translate (DNT) terms first (highest priority)
@@ -263,11 +273,15 @@ def translate_text(text, direction, engine='google', department='default', gloss
         total_glossary += p_glossary_count
 
         # 3. Mask PII
-        masked_p, mapping, p_masked_count = mask_pii(masked_p, custom_words)
+        masked_p, mapping, p_masked_count = mask_pii(masked_p, custom_words, source_language)
         total_masked += p_masked_count
         
         # 3. Translate masked text using selected engine via deep-translator
-        translated_p = real_translate_engine(masked_p, direction, engine)
+        lines = re.split(r"(\r\n|\r|\n)", masked_p)
+        translated_p = "".join(
+            real_translate_engine(line, direction, engine) if line.strip() else line
+            for line in lines
+        )
         
         # 4. Unmask glossary terms and original values
         translated_p = restore_pii(translated_p, glossary_mapping)
@@ -303,7 +317,7 @@ def translate_text(text, direction, engine='google', department='default', gloss
             'flags': p_flags
         })
         
-    final_translation = "\n\n".join(translated_paragraphs)
+    final_translation = "".join(translated_paragraphs)
     
     # Calculate dummy cost based on characters
     char_rate = 20.0 if engine == 'google' else 0.0

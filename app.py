@@ -134,8 +134,7 @@ def single_upload_paths(filename):
     user_dir = os.path.join(UPLOAD_FOLDER, "users", str(session["user_id"]))
     return os.path.join(user_dir, "input", filename), os.path.join(user_dir, "output", filename)
 
-ALLOWED_EXTENSIONS = {'txt', 'pdf', 'docx', 'xls', 'xlsx', 'csv'}
-MAX_FILE_SIZE = 200 * 1024 * 1024
+ALLOWED_EXTENSIONS = {'txt', 'pdf', 'docx', 'xlsx', 'csv'}
 
 def allowed_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
@@ -1597,7 +1596,7 @@ def upload():
         if not file or file.filename == '':
             error = 'Please choose a file to translate.'
         elif not allowed_file(file.filename):
-            error = 'Unsupported file format. Upload TXT, CSV, DOCX, XLSX, PDF or DOC files.'
+            error = 'Unsupported file format. Upload TXT, CSV, DOCX, XLSX or PDF files.'
         else:
             filename_used = secure_filename(file.filename)
             temp_in, temp_out = single_upload_paths(filename_used)
@@ -1664,6 +1663,7 @@ def dashboard():
     paragraphs = []
     cost = 0.0
     filename_used = "Text Input"
+    download_filename = None
     
     # 1. Single Translation Form Handler (POST)
     if request.method == 'POST' and 'direction' in request.form:
@@ -1743,6 +1743,7 @@ def dashboard():
                         )
 
                         log_action(conn, username, 'file_translation', f"Translated '{filename_used}' ({p_words:,} words) using {selected_engine}.")
+                        download_filename = safe_name
                     except Exception as e:
                         error = f"Translation engine failure: {e}"
                         print(f"Translation Crash: {e}")
@@ -1752,32 +1753,22 @@ def dashboard():
                 start_time = time.perf_counter()
                 cursor.execute("SELECT term FROM protected_terms")
                 protected_terms = [row['term'] for row in cursor.fetchall()]
-                translated, total_words, masked_words, glossary_words, confidence_score, paragraphs, cost = translate_text(
-                    raw_text, direction, selected_engine, 'general', glossary_rules, custom_words, protected_terms=protected_terms
-                )
-                processing_time = round(time.perf_counter() - start_time, 3)
-                
-                source_language, target_language = parse_direction(direction)
-                record_translation(
-                    conn,
-                    user_id,
-                    username,
-                    source_language,
-                    target_language,
-                    'Text Box Input',
-                    'text',
-                    len(raw_text),
-                    total_words,
-                    'Completed',
-                    processing_time,
-                    translated,
-                    selected_engine,
-                    confidence_score,
-                    cost
-                )
-                log_action(conn, username, 'text_translation', f"Translated raw text input ({total_words:,} words) using {selected_engine}.")
-                
-                # check_and_notify_manager omitted as notifications disabled
+                try:
+                    translated, total_words, masked_words, glossary_words, confidence_score, paragraphs, cost = translate_text(
+                        raw_text, direction, selected_engine, 'general', glossary_rules, custom_words, protected_terms=protected_terms
+                    )
+                except Exception:
+                    app.logger.exception("Text translation failed.")
+                    error = "The translation could not be completed. Please try again."
+                else:
+                    processing_time = round(time.perf_counter() - start_time, 3)
+                    source_language, target_language = parse_direction(direction)
+                    record_translation(
+                        conn, user_id, username, source_language, target_language,
+                        'Text Box Input', 'text', len(raw_text), total_words, 'Completed',
+                        processing_time, translated, selected_engine, confidence_score, cost
+                    )
+                    log_action(conn, username, 'text_translation', f"Translated raw text input ({total_words:,} words) using {selected_engine}.")
 
     # 2. Retrieve DB records depending on RBAC permissions
     if is_admin or is_manager:
@@ -1873,6 +1864,7 @@ def dashboard():
         emails=emails,
         users=users,
         filename_used=filename_used,
+        download_filename=download_filename,
         user_error=user_error,
         user_success=user_success,
         current_user=current_user,
