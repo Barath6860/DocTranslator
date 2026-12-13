@@ -118,10 +118,18 @@ app.config.update(
     SESSION_COOKIE_SAMESITE="Lax",
     PERMANENT_SESSION_LIFETIME=timedelta(minutes=5),
 )
+if DEPLOYED:
+    app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024
 
 UPLOAD_FOLDER = os.environ.get("UPLOAD_DIR") or os.path.join(os.path.dirname(__file__), "uploads")
 BATCH_FOLDER = os.path.join(UPLOAD_FOLDER, 'batch')
 os.makedirs(BATCH_FOLDER, exist_ok=True)
+
+def single_upload_paths(filename):
+    if not DEPLOYED:
+        return os.path.join(UPLOAD_FOLDER, filename), os.path.join(UPLOAD_FOLDER, f"translated_{filename}")
+    user_dir = os.path.join(UPLOAD_FOLDER, "users", str(session["user_id"]))
+    return os.path.join(user_dir, "input", filename), os.path.join(user_dir, "output", filename)
 
 ALLOWED_EXTENSIONS = {'txt', 'pdf', 'docx', 'xls', 'xlsx', 'csv'}
 MAX_FILE_SIZE = 200 * 1024 * 1024
@@ -1127,7 +1135,7 @@ def register():
                     'username': username,
                     'full_name': full_name,
                     'email': email,
-                    'password': password
+                    'password_hash': generate_password_hash(password)
                 }
                 return redirect(url_for('setup_security_questions'))
 
@@ -1180,10 +1188,9 @@ def setup_security_questions():
                                          questions=SECURITY_QUESTIONS, error=error)
 
                 # Create the user
-                password_hash = generate_password_hash(reg_pending['password'])
                 cursor.execute(
                     "INSERT INTO users (username, full_name, email, password_hash, role, active) VALUES (%s, %s, %s, %s, 'staff', TRUE)",
-                    (reg_pending['username'], reg_pending['full_name'], reg_pending['email'], password_hash)
+                    (reg_pending['username'], reg_pending['full_name'], reg_pending['email'], reg_pending['password_hash'])
                 )
                 user_id = cursor.lastrowid
 
@@ -1554,6 +1561,7 @@ def account_update():
     return redirect(url_for('dashboard', _anchor='accountTab'))
 
 @app.route('/upload', methods=['GET', 'POST'])
+@login_required
 def upload():
     """Render and process the upload page."""
     error = None
@@ -1574,8 +1582,9 @@ def upload():
             error = 'Unsupported file format. Upload TXT, CSV, DOCX, XLSX, PDF or DOC files.'
         else:
             filename_used = secure_filename(file.filename)
-            temp_in = os.path.join(UPLOAD_FOLDER, filename_used)
-            temp_out = os.path.join(UPLOAD_FOLDER, f"translated_{filename_used}")
+            temp_in, temp_out = single_upload_paths(filename_used)
+            os.makedirs(os.path.dirname(temp_in), exist_ok=True)
+            os.makedirs(os.path.dirname(temp_out), exist_ok=True)
             file.save(temp_in)
             glossary_rules = []
 
@@ -1658,8 +1667,9 @@ def dashboard():
             else:
                 filename_used = file.filename
                 safe_name = secure_filename(file.filename)
-                temp_in = os.path.join(UPLOAD_FOLDER, safe_name)
-                temp_out = os.path.join(UPLOAD_FOLDER, f"translated_{safe_name}")
+                temp_in, temp_out = single_upload_paths(safe_name)
+                os.makedirs(os.path.dirname(temp_in), exist_ok=True)
+                os.makedirs(os.path.dirname(temp_out), exist_ok=True)
                 
                 file.save(temp_in)
                 file_size_bytes = os.path.getsize(temp_in)
@@ -1921,10 +1931,14 @@ def translate_batch():
     })
 
 @app.route('/batch-status/<job_id>', methods=['GET'])
+@login_required
 def batch_status(job_id):
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT total_files, processed_files, status, zip_filename FROM batch_jobs WHERE id = %s", (job_id,))
+    cursor.execute(
+        "SELECT total_files, processed_files, status, zip_filename FROM batch_jobs WHERE id = %s AND username = %s",
+        (job_id, session['username'])
+    )
     row = cursor.fetchone()
     conn.close()
     
@@ -1960,13 +1974,14 @@ def batch_status(job_id):
     })
 
 @app.route('/download-batch/<job_id>', methods=['GET'])
+@login_required
 def download_batch(job_id):
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("SELECT zip_filename, username FROM batch_jobs WHERE id = %s", (job_id,))
     row = cursor.fetchone()
     
-    if not row or not row['zip_filename']:
+    if not row or row['username'] != session['username'] or not row['zip_filename']:
         conn.close()
         return "Batch job files not found or still processing.", 404
         
@@ -1982,20 +1997,15 @@ def download_batch(job_id):
     return send_file(zip_path, as_attachment=True, download_name=row['zip_filename'])
 
 @app.route('/download-file/<filename>', methods=['GET'])
+@login_required
 def download_file(filename):
     safe_name = secure_filename(filename)
-    translated_path = os.path.join(UPLOAD_FOLDER, f"translated_{safe_name}")
+    original_path, translated_path = single_upload_paths(safe_name)
     
-    if not os.path.exists(translated_path):
-        # Fallback to check if the file is stored directly under safe_name
-        translated_path = os.path.join(UPLOAD_FOLDER, safe_name)
-        if not os.path.exists(translated_path):
-            return "Translated document not found or expired.", 404
-            
-    conn = get_db_connection()
-    # log_action omitted in download_file
-    conn.commit()
-    conn.close()
+    if not DEPLOYED and not os.path.isfile(translated_path):
+        translated_path = original_path
+    if not safe_name or not os.path.isfile(translated_path):
+        return "Translated document not found or expired.", 404
     
     return send_file(translated_path, as_attachment=True, download_name=f"translated_{safe_name}")
 
@@ -2045,6 +2055,7 @@ def glossary_delete(term_id):
 # --- PROTECTED TERMS (DO NOT TRANSLATE) MANAGER ---
 
 @app.route('/api/protected-terms', methods=['GET'])
+@login_required
 def get_protected_terms():
     """Get all protected terms, with optional search query."""
     search = request.args.get('search', '').strip()
@@ -2059,6 +2070,7 @@ def get_protected_terms():
     return jsonify(terms)
 
 @app.route('/api/protected-terms/add', methods=['POST'])
+@admin_required
 def add_protected_term():
     """Add a new term to the protected terms list."""
     data = request.json or {}
@@ -2087,6 +2099,7 @@ def add_protected_term():
         return jsonify({'error': f"Failed to save term: {str(e)}"}), 500
 
 @app.route('/api/protected-terms/edit/<int:term_id>', methods=['POST'])
+@admin_required
 def edit_protected_term(term_id):
     """Edit an existing protected term."""
     data = request.json or {}
@@ -2124,6 +2137,7 @@ def edit_protected_term(term_id):
         return jsonify({'error': f"Failed to update term: {str(e)}"}), 500
 
 @app.route('/api/protected-terms/delete/<int:term_id>', methods=['POST'])
+@admin_required
 def delete_protected_term(term_id):
     """Delete a protected term."""
     conn = get_db_connection()
@@ -2147,6 +2161,7 @@ def delete_protected_term(term_id):
         return jsonify({'error': f"Failed to delete term: {str(e)}"}), 500
 
 @app.route('/api/protected-terms/clear', methods=['POST'])
+@admin_required
 def clear_protected_terms():
     """Clear all protected terms."""
     conn = get_db_connection()
@@ -2841,6 +2856,7 @@ def export_analytics_pdf():
 # --- API ENDPOINTS FOR STREAMLIT ANALYTICS ---
 
 @app.route('/api/analytics/daily-activity', methods=['GET'])
+@login_required
 def api_daily_activity():
     try:
         conn = get_db_connection()
@@ -2873,6 +2889,7 @@ def api_daily_activity():
         return jsonify({'error': str(e)}), 500
 
 @app.route('/api/analytics/top-language-pairs', methods=['GET'])
+@login_required
 def api_top_language_pairs():
     # Map ISO 639-1 codes to full language names
     LANG_NAMES = {
@@ -2933,6 +2950,7 @@ def api_top_language_pairs():
         return jsonify({'error': str(e)}), 500
 
 @app.route('/api/analytics/processing-time', methods=['GET'])
+@login_required
 def api_processing_time():
     try:
         conn = get_db_connection()
@@ -2967,6 +2985,7 @@ def api_processing_time():
         return jsonify({'error': str(e)}), 500
 
 @app.route('/api/analytics/privacy-stats', methods=['GET'])
+@login_required
 def api_privacy_stats():
     try:
         conn = get_db_connection()
@@ -2997,7 +3016,10 @@ def api_privacy_stats():
         return jsonify({'error': str(e)}), 500
 
 @app.route('/api/analytics/top-users', methods=['GET'])
+@login_required
 def api_top_users():
+    if session.get('role') not in ('admin', 'manager'):
+        return jsonify({'error': 'Forbidden'}), 403
     try:
         conn = get_db_connection()
         cursor = conn.cursor()
@@ -3025,6 +3047,7 @@ def api_top_users():
         return jsonify({'error': str(e)}), 500
 
 @app.route('/api/analytics/kpis', methods=['GET'])
+@login_required
 def api_analytics_kpis():
     try:
         conn = get_db_connection()
