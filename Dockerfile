@@ -6,7 +6,7 @@ WORKDIR /app
 
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt \
-    && pip install --no-cache-dir ctranslate2==4.6.0 sentencepiece==0.2.1 \
+    && pip install --no-cache-dir ctranslate2==4.7.1 sentencepiece==0.2.1 \
     && python -m spacy download en_core_web_sm
 
 COPY app.py mask_words.properties ./
@@ -14,7 +14,8 @@ COPY services/ services/
 COPY static/ static/
 COPY templates/ templates/
 
-RUN python -m services.offline_translation
+RUN python -m services.offline_translation \
+    && python -c "from services.offline_translation import translate_offline; assert 'gato' in translate_offline('The cat sleeps.', 'eng-spa').lower(); assert 'cat' in translate_offline('El gato duerme.', 'spa-eng').lower()"
 RUN mkdir -p /app/uploads && chown 10001:10001 /app/uploads
 USER 10001:10001
 
