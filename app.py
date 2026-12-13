@@ -926,18 +926,48 @@ def session_ping():
         return jsonify({'status': 'ok'})
     return jsonify({'status': 'expired'}), 401
 
-login_attempts = {}  # { ip: { 'attempts': int, 'lockout_until': datetime, 'last_attempt': datetime } }
+login_attempts = {}
+login_attempts_lock = threading.Lock()
+next_login_cleanup = 0.0
 MAX_LOGIN_ATTEMPTS = 5
 LOCKOUT_DURATION_MINUTES = 15
 CAPTCHA_THRESHOLD = 3
-RECAPTCHA_SECRET_KEY = os.environ.get("RECAPTCHA_SECRET_KEY")
-RECAPTCHA_SITE_KEY = os.environ.get("RECAPTCHA_SITE_KEY", "6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXFtoM")
+RECAPTCHA_SECRET_KEY = os.environ.get("RECAPTCHA_SECRET_KEY", "").strip()
+RECAPTCHA_SITE_KEY = os.environ.get("RECAPTCHA_SITE_KEY", "").strip()
 DISABLE_CAPTCHA = os.environ.get("DISABLE_CAPTCHA", "False").lower() in ("true", "1", "yes")
+RECAPTCHA_ENABLED = bool(
+    RECAPTCHA_SITE_KEY and RECAPTCHA_SECRET_KEY and not DISABLE_CAPTCHA
+    and not RECAPTCHA_SITE_KEY.startswith("6LeIxAcT")
+    and not RECAPTCHA_SECRET_KEY.startswith("6LeIxAcT")
+)
 
 def get_client_ip():
-    if request.headers.get('X-Forwarded-For'):
-        return request.headers.get('X-Forwarded-For').split(',')[0].strip()
+    if os.environ.get("RAILWAY_ENVIRONMENT_ID"):
+        return request.headers.get("X-Real-IP") or request.remote_addr or "unknown"
     return request.remote_addr or 'unknown'
+
+
+def login_attempt_count(keys, *, reserve_below=None):
+    """Read or reserve an attempt for the client address and login name."""
+    global next_login_cleanup
+    now = time.monotonic()
+    with login_attempts_lock:
+        if now >= next_login_cleanup:
+            expired = [key for key, (_, expiry) in login_attempts.items() if expiry <= now]
+            for key in expired:
+                del login_attempts[key]
+            next_login_cleanup = now + 60
+
+        counts = {}
+        for key in keys:
+            count, expiry = login_attempts.get(key, (0, 0))
+            counts[key] = count if expiry > now else 0
+        highest = max(counts.values())
+        if reserve_below is not None and highest < reserve_below:
+            expiry = now + LOCKOUT_DURATION_MINUTES * 60
+            for key, count in counts.items():
+                login_attempts[key] = count + 1, expiry
+        return highest
 
 def verify_recaptcha(response_token, remote_ip):
     import requests
@@ -951,12 +981,13 @@ def verify_recaptcha(response_token, remote_ip):
             },
             timeout=5
         )
+        verify_response.raise_for_status()
         result = verify_response.json()
-        return result.get('success', False)
-    except Exception as e:
-        print(f"Error during reCAPTCHA verification: {e}")
-        # Return True on verification service connection issues to prevent blocking users
-        return True
+        expected_host = request.host.split(":", 1)[0]
+        return result.get("success") is True and result.get("hostname") == expected_host
+    except (requests.RequestException, ValueError):
+        app.logger.warning("reCAPTCHA verification service unavailable.")
+        return False
 
 @app.route('/login', methods=['GET', 'POST'])
 def login():
@@ -970,29 +1001,22 @@ def login():
 
     error = None
     ip_address = get_client_ip()
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
-
-    # Retrieve current IP attempts info
-    attempts_info = login_attempts.get(ip_address, {
-        'attempts': 0,
-        'lockout_until': None,
-        'last_attempt': None
-    })
-
-    # Check if locked out
-    if attempts_info['lockout_until'] and now < attempts_info['lockout_until']:
-        remaining_sec = int((attempts_info['lockout_until'] - now).total_seconds())
-        remaining_min = (remaining_sec // 60) + 1
-        error = f"Too many failed attempts. Your IP has been temporarily blocked. Please try again in {remaining_min} minute(s)."
-        captcha_needed = attempts_info['attempts'] >= CAPTCHA_THRESHOLD and not DISABLE_CAPTCHA
-        return render_template('login.html', error=error, captcha_needed=captcha_needed, recaptcha_site_key=RECAPTCHA_SITE_KEY)
-
-    captcha_needed = attempts_info['attempts'] >= CAPTCHA_THRESHOLD and not DISABLE_CAPTCHA
+    ip_key = ("ip", ip_address)
+    lockout_message = f"Too many failed attempts. Please try again in {LOCKOUT_DURATION_MINUTES} minutes."
+    attempts = login_attempt_count((ip_key,))
+    if attempts >= MAX_LOGIN_ATTEMPTS:
+        return render_template('login.html', error=lockout_message), 429
+    captcha_needed = RECAPTCHA_ENABLED and attempts >= CAPTCHA_THRESHOLD
 
     if request.method == 'POST':
         credentials = request.form
         user_input = credentials.get('username', '').strip()
         password = credentials.get('password', '')
+        keys = (ip_key, ("login", user_input.casefold()))
+        attempts = login_attempt_count(keys)
+        if attempts >= MAX_LOGIN_ATTEMPTS:
+            return render_template('login.html', error=lockout_message), 429
+        captcha_needed = RECAPTCHA_ENABLED and attempts >= CAPTCHA_THRESHOLD
 
         # Check reCAPTCHA if threshold is reached
         if captcha_needed:
@@ -1008,6 +1032,13 @@ def login():
         if not user_input or not password:
             error = 'Please enter your email/username and password.'
         else:
+            limit = CAPTCHA_THRESHOLD if RECAPTCHA_ENABLED and not captcha_needed else MAX_LOGIN_ATTEMPTS
+            attempts = login_attempt_count(keys, reserve_below=limit)
+            if attempts >= MAX_LOGIN_ATTEMPTS:
+                return render_template('login.html', error=lockout_message), 429
+            if attempts >= limit:
+                return render_template('login.html', error='Please complete the CAPTCHA.',
+                                       captcha_needed=True, recaptcha_site_key=RECAPTCHA_SITE_KEY)
             conn = get_db_connection()
             cursor = conn.cursor()
             cursor.execute(
@@ -1062,43 +1093,27 @@ def login():
             if login_status == 'success':
                 log_action(conn, session['username'], 'login', 'User authenticated successfully.')
                 conn.close()
-                # Reset attempt count for this IP
-                login_attempts[ip_address] = {
-                    'attempts': 0,
-                    'lockout_until': None,
-                    'last_attempt': None
-                }
+                with login_attempts_lock:
+                    login_attempts.pop(keys[1], None)
+                    ip_attempts, expiry = login_attempts.get(ip_key, (0, 0))
+                    if ip_attempts > 0:
+                        login_attempts[ip_key] = ip_attempts - 1, expiry
                 return redirect(url_for('dashboard'))
 
             error = 'Invalid login credentials or inactive account.'
             conn.close()
 
-            # Increment failed attempts and track last attempt time
-            new_attempts = attempts_info['attempts'] + 1
-            login_attempts[ip_address] = {
-                'attempts': new_attempts,
-                'lockout_until': None,
-                'last_attempt': now
-            }
+            new_attempts = attempts + 1
 
             # Apply progressive delay: 1s, 2s, 4s, 8s
             delay = min(2 ** (new_attempts - 1), 10)
             time.sleep(delay)
 
-            captcha_needed = new_attempts >= CAPTCHA_THRESHOLD and not DISABLE_CAPTCHA
-
             if new_attempts >= MAX_LOGIN_ATTEMPTS:
-                # Lockout
-                lockout_time = now + timedelta(minutes=LOCKOUT_DURATION_MINUTES)
-                login_attempts[ip_address] = {
-                    'attempts': new_attempts,
-                    'lockout_until': lockout_time,
-                    'last_attempt': now
-                }
-                error = f"Too many failed attempts. Your IP has been temporarily blocked. Please try again in {LOCKOUT_DURATION_MINUTES} minute(s)."
-            else:
-                remaining = MAX_LOGIN_ATTEMPTS - new_attempts
-                error = f"Invalid login credentials or inactive account. {remaining} attempt(s) remaining."
+                return render_template('login.html', error=lockout_message), 429
+            remaining = MAX_LOGIN_ATTEMPTS - new_attempts
+            error = f"Invalid login credentials or inactive account. {remaining} attempt(s) remaining."
+            captcha_needed = RECAPTCHA_ENABLED and new_attempts >= CAPTCHA_THRESHOLD
 
     if session.get('user_id'):
         return redirect(url_for('dashboard'))
