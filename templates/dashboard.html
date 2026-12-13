@@ -698,6 +698,9 @@
 
   <!-- ── 2. BULK BATCH FILE UPLOAD TAB ─────────────────────── -->
   <div id="tab-batch" class="tab-pane">
+    <div id="batchExpiredNotice" class="alert alert-info" role="status"{% if not request.args.get('batch_expired') %} hidden{% endif %}>
+      This batch download is no longer available. Upload the files again to generate a new ZIP.
+    </div>
     <div class="glass-card">
       <div class="card-title"><i class="bi bi-cloud-upload"></i> Bulk File translation (Batch Upload)</div>
       <p class="text-muted small" style="font-size:11px; margin-bottom:6px !important;">Upload an entire folder directory or select multiple document files at once to translate them simultaneously in a single background thread job. Results will compile into a zipped archive for immediate download.</p>
@@ -1924,17 +1927,13 @@
     
     const downloadLink = document.getElementById('batchSummaryDownloadLink');
     downloadLink.href = `/download-batch/${summaryObj.job_id}`;
-    downloadLink.onclick = () => {
-      setTimeout(() => {
-        clearBatchSummary();
-      }, 1000);
-    };
     
     document.getElementById('batchSummaryContainer').style.display = 'block';
   }
 
   function clearBatchSummary() {
     localStorage.removeItem('lastCompletedBatchJobSummary');
+    localStorage.removeItem('lastCompletedBatchJobId');
     document.getElementById('batchSummaryContainer').style.display = 'none';
     const batchDownloadArea = document.getElementById('batchDownloadArea');
     if (batchDownloadArea) {
@@ -2050,13 +2049,23 @@
   }
 
   function checkBatchProgress(jobId, fileCount) {
+    let checking = false;
     const interval = setInterval(() => {
+      if (checking) return;
+      checking = true;
       fetch(`/batch-status/${jobId}`)
       .then(res => res.json())
       .then(statusData => {
         const processed = statusData.processed_files;
         const total = statusData.total_files;
         const status = statusData.status;
+        if (statusData.error || status === 'Failed' || (status === 'Completed' && !statusData.download_available)) {
+          clearInterval(interval);
+          document.getElementById('batchProgressBar').classList.remove('progress-bar-animated');
+          document.getElementById('batchStatusLabel').textContent = 'Batch unavailable. Please upload the files again.';
+          document.getElementById('btnStartBatch').disabled = false;
+          return;
+        }
         
         // Update batch status row bars
         for (let i = 0; i < total; i++) {
@@ -2079,14 +2088,18 @@
         document.getElementById('batchProgressBar').style.width = `${pct}%`;
         document.getElementById('batchRatioLabel').textContent = `${processed} / ${total} files`;
         
-        if (status === 'Completed' || processed >= total) {
+        if (status !== 'Completed' && processed >= total) {
+          document.getElementById('batchStatusLabel').textContent = 'Preparing the ZIP download…';
+        }
+        if (status === 'Completed' && statusData.download_available) {
           clearInterval(interval);
           document.getElementById('batchProgressBar').style.width = '100%';
           document.getElementById('batchProgressBar').classList.remove('progress-bar-animated');
           document.getElementById('batchStatusLabel').textContent = 'Zipping and Compiling completed! 🎉';
           document.getElementById('btnStartBatch').disabled = false;
           
-          addNotification(`Translation Completed - ${total} documents translated successfully.`, 'success');
+          const completionText = `Batch complete. ${statusData.successful_files ?? total} of ${total} files translated.`;
+          addNotification(completionText, 'success');
           
           // Save completed job info
           const summaryObj = {
@@ -2113,9 +2126,13 @@
           }
           
           // Pop up completion message
-          alert(`Translation Completed - ${total} documents translated successfully.`);
+          alert(completionText);
         }
-      });
+      })
+      .catch(() => {
+        document.getElementById('batchStatusLabel').textContent = 'Reconnecting to check the batch…';
+      })
+      .finally(() => { checking = false; });
     }, 1500);
   }
 
@@ -2199,38 +2216,30 @@
     {% endif %}
 
     // 2. Restore last completed batch job summary
-    const savedSummary = localStorage.getItem('lastCompletedBatchJobSummary');
-    if (savedSummary) {
-      try {
-        const summaryObj = JSON.parse(savedSummary);
-        renderBatchSummary(summaryObj);
-      } catch (e) {
-        console.error('Failed to parse saved batch summary', e);
-      }
-    } else {
-      const lastJobId = localStorage.getItem('lastCompletedBatchJobId');
-      if (lastJobId) {
-        const batchDownloadArea = document.getElementById('batchDownloadArea');
-        const batchDownloadLink = document.getElementById('batchDownloadLink');
-        if (batchDownloadArea && batchDownloadLink) {
-          batchDownloadArea.style.display = 'block';
-          batchDownloadLink.href = `/download-batch/${lastJobId}`;
-        }
-      }
+    if (document.getElementById('batchExpiredNotice').hidden === false) {
+      switchTab('batch');
     }
-
-    // 3. Clear batch job on download click
-    const batchDownloadLink = document.getElementById('batchDownloadLink');
-    if (batchDownloadLink) {
-      batchDownloadLink.addEventListener('click', () => {
-        setTimeout(() => {
-          localStorage.removeItem('lastCompletedBatchJobId');
-          const batchDownloadArea = document.getElementById('batchDownloadArea');
-          if (batchDownloadArea) {
-            batchDownloadArea.style.display = 'none';
-          }
-        }, 1000);
-      });
+    try {
+      const savedSummary = JSON.parse(localStorage.getItem('lastCompletedBatchJobSummary') || 'null');
+      const jobId = savedSummary?.job_id || localStorage.getItem('lastCompletedBatchJobId');
+      if (jobId) {
+        fetch(`/batch-status/${encodeURIComponent(jobId)}`)
+          .then(response => response.json())
+          .then(batch => {
+            if (batch.download_available) {
+              renderBatchSummary({
+                ...savedSummary, ...batch, job_id: jobId,
+                engine: batch.summary?.engine || savedSummary?.engine || {{ translation_engine_label | tojson }}
+              });
+            } else if (batch.status === 'Completed' || batch.error) {
+              clearBatchSummary();
+              if (batch.status === 'Completed') document.getElementById('batchExpiredNotice').hidden = false;
+            }
+          })
+          .catch(() => {});
+      }
+    } catch (error) {
+      clearBatchSummary();
     }
     // A. Daily Translation charts
     if (typeof Chart !== 'undefined') {

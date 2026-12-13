@@ -1,5 +1,6 @@
 import os
 import io
+import json
 import uuid
 import secrets
 import zipfile
@@ -8,6 +9,7 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from functools import wraps
+from tempfile import SpooledTemporaryFile
 
 import pymysql
 import pymysql.cursors
@@ -392,6 +394,25 @@ def init_db():
         zip_filename VARCHAR(255)
     )
     """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS batch_results(
+        job_id VARCHAR(255) PRIMARY KEY,
+        user_id INT NOT NULL,
+        summary JSON NOT NULL,
+        FOREIGN KEY (job_id) REFERENCES batch_jobs(id) ON DELETE CASCADE,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    )
+    """)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS batch_result_parts(
+        job_id VARCHAR(255) NOT NULL,
+        part_number INT UNSIGNED NOT NULL,
+        payload MEDIUMBLOB NOT NULL,
+        PRIMARY KEY (job_id, part_number),
+        FOREIGN KEY (job_id) REFERENCES batch_results(job_id) ON DELETE CASCADE
+    )
+    """)
     
     # 8. Password Resets Table
     cursor.execute("""
@@ -678,7 +699,7 @@ def parse_custom_terms(custom_terms_raw):
             rules.append({'source_term': src, 'target_term': src})
     return rules
 
-def process_batch_job(job_id, files_list, direction, engine, department, username, role, glossary_rules, custom_words=None):
+def process_batch_job(job_id, files_list, direction, engine, department, user_id, username, role, glossary_rules, custom_words=None):
     conn = get_db_connection()
     cursor = conn.cursor()
     
@@ -697,10 +718,6 @@ def process_batch_job(job_id, files_list, direction, engine, department, usernam
     empty_files_count = 0
     job_start_time = time.perf_counter()
     
-    cursor.execute("SELECT id FROM users WHERE username = %s", (username,))
-    user_record = cursor.fetchone()
-    user_id = user_record['id'] if user_record else None
-
     for idx, (original_filename, temp_filepath, custom_terms_raw, dnt_terms_raw) in enumerate(files_list):
         safe_name = secure_filename(original_filename)
         output_filepath = os.path.join(job_dir, f"translated_{safe_name}")
@@ -778,55 +795,56 @@ def process_batch_job(job_id, files_list, direction, engine, department, usernam
         )
         conn.commit()
         
-    # Zip all files together
     zip_filename = f"{job_id}.zip"
-    zip_filepath = os.path.join(BATCH_FOLDER, zip_filename)
-    
-    with zipfile.ZipFile(zip_filepath, 'w') as zipf:
-        if not translated_paths:
-            # Write a placeholder file if all files in the batch are skipped/failed
-            placeholder_content = "All files in this batch translation job were empty, skipped, or failed to translate."
-            placeholder_path = os.path.join(job_dir, "no_files_translated.txt")
-            with open(placeholder_path, 'w', encoding='utf-8') as pf:
-                pf.write(placeholder_content)
-            zipf.write(placeholder_path, "no_files_translated.txt")
-        else:
-            for orig_name, translated_path in translated_paths:
-                zipf.write(translated_path, f"translated_{orig_name}")
-            
-    # Mark batch job complete
-    cursor.execute(
-        "UPDATE batch_jobs SET status = 'Completed', zip_filename = %s WHERE id = %s",
-        (zip_filename, job_id)
-    )
-    
-    # Audit log
-    if role != 'guest':
+    summary_data = {
+        "total_files": len(files_list),
+        "successful_files": successful_files_count,
+        "failed_files": failed_files_count,
+        "empty_files": empty_files_count,
+        "duration_seconds": round(time.perf_counter() - job_start_time, 2),
+        "engine": engine,
+        "direction": direction,
+        "zip_filename": zip_filename,
+    }
+
+    try:
+        # Commit the archive, its metadata, and completion together.
+        with SpooledTemporaryFile(max_size=2 * 1024 * 1024) as archive:
+            with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zipf:
+                if not translated_paths:
+                    zipf.writestr(
+                        "no_files_translated.txt",
+                        "All files in this batch translation job were empty, skipped, or failed to translate.",
+                    )
+                for orig_name, translated_path in translated_paths:
+                    zipf.write(translated_path, f"translated_{secure_filename(orig_name)}")
+            archive.seek(0)
+            cursor.execute(
+                "INSERT INTO batch_results (job_id, user_id, summary) VALUES (%s, %s, %s)",
+                (job_id, user_id, json.dumps(summary_data)),
+            )
+            for part_number, payload in enumerate(iter(lambda: archive.read(1024 * 1024), b"")):
+                cursor.execute(
+                    "INSERT INTO batch_result_parts (job_id, part_number, payload) VALUES (%s, %s, %s)",
+                    (job_id, part_number, payload),
+                )
+            cursor.execute(
+                "UPDATE batch_jobs SET status = 'Completed', zip_filename = %s WHERE id = %s",
+                (zip_filename, job_id),
+            )
+            conn.commit()
+    except Exception:
+        app.logger.exception("Could not store batch result %s", job_id)
+        conn.rollback()
+        cursor.execute("UPDATE batch_jobs SET status = 'Failed' WHERE id = %s", (job_id,))
+        conn.commit()
+        conn.close()
+        return
+
+    if role != "guest":
         details = f"Bulk batch translation of {len(files_list)} files completed. Total words: {total_words:,}."
         log_action(conn, username, "bulk_translate", details)
-    
-    conn.commit()
-    
-    # Write summary JSON metrics
-    import json
-    duration = round(time.perf_counter() - job_start_time, 2)
-    summary_data = {
-        'total_files': len(files_list),
-        'successful_files': successful_files_count,
-        'failed_files': failed_files_count,
-        'empty_files': empty_files_count,
-        'duration_seconds': duration,
-        'engine': engine,
-        'direction': direction,
-        'zip_filename': zip_filename
-    }
-    summary_path = os.path.join(job_dir, 'summary.json')
-    try:
-        with open(summary_path, 'w', encoding='utf-8') as sf:
-            json.dump(summary_data, sf, indent=4)
-    except Exception as e:
-        print(f"Error saving summary.json: {e}")
-        
+
     # Get user email
     cursor.execute("SELECT email FROM users WHERE username = %s", (username,))
     user_row = cursor.fetchone()
@@ -1929,7 +1947,7 @@ def translate_batch():
     # Launch worker thread to perform async translation
     thread = threading.Thread(
         target=process_batch_job,
-        args=(job_id, files_list, direction, engine, department, username, role, glossary_rules, custom_words)
+        args=(job_id, files_list, direction, engine, department, session['user_id'], username, role, glossary_rules, custom_words)
     )
     thread.daemon = True
     thread.start()
@@ -1940,71 +1958,74 @@ def translate_batch():
         'status': 'Processing'
     })
 
+def find_batch_job(cursor, job_id):
+    cursor.execute(
+        """SELECT j.total_files, j.processed_files, j.status, j.zip_filename, r.summary
+           FROM batch_jobs AS j LEFT JOIN batch_results AS r ON r.job_id = j.id
+           WHERE j.id = %s AND (r.user_id = %s OR (r.job_id IS NULL AND j.username = %s))""",
+        (job_id, session["user_id"], session["username"]),
+    )
+    return cursor.fetchone()
+
+
 @app.route('/batch-status/<job_id>', methods=['GET'])
 @login_required
 def batch_status(job_id):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute(
-        "SELECT total_files, processed_files, status, zip_filename FROM batch_jobs WHERE id = %s AND username = %s",
-        (job_id, session['username'])
-    )
-    row = cursor.fetchone()
-    conn.close()
-    
+    with get_db_connection() as conn, conn.cursor() as cursor:
+        row = find_batch_job(cursor, job_id)
     if not row:
-        return jsonify({'error': 'Job not found'}), 404
-        
-    job_dir = os.path.join(BATCH_FOLDER, job_id)
-    summary_path = os.path.join(job_dir, 'summary.json')
-    if os.path.exists(summary_path):
-        import json
+        return jsonify({"error": "Job not found"}), 404
+
+    summary = json.loads(row.pop("summary") or "null")
+    zip_filename = row["zip_filename"]
+    legacy_available = bool(zip_filename and os.path.isfile(os.path.join(BATCH_FOLDER, zip_filename)))
+    if summary is None and legacy_available:
         try:
-            with open(summary_path, 'r', encoding='utf-8') as sf:
-                summary_data = json.load(sf)
-            return jsonify({
-                'total_files': row['total_files'],
-                'processed_files': row['processed_files'],
-                'status': row['status'],
-                'zip_filename': row['zip_filename'],
-                'successful_files': summary_data.get('successful_files', 0),
-                'failed_files': summary_data.get('failed_files', 0),
-                'empty_files': summary_data.get('empty_files', 0),
-                'duration_seconds': summary_data.get('duration_seconds', 0),
-                'summary': summary_data
-            })
-        except Exception as e:
-            print(f"Error reading summary.json: {e}")
-            
-    return jsonify({
-        'total_files': row['total_files'],
-        'processed_files': row['processed_files'],
-        'status': row['status'],
-        'zip_filename': row['zip_filename']
-    })
+            with open(os.path.join(BATCH_FOLDER, job_id, "summary.json"), encoding="utf-8") as stream:
+                summary = json.load(stream)
+        except (OSError, ValueError):
+            pass
+
+    row["download_available"] = row["status"] == "Completed" and bool(summary or legacy_available)
+    if summary:
+        row.update(summary)
+        row["summary"] = summary
+    return jsonify(row)
+
 
 @app.route('/download-batch/<job_id>', methods=['GET'])
 @login_required
 def download_batch(job_id):
-    conn = get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT zip_filename, username FROM batch_jobs WHERE id = %s", (job_id,))
-    row = cursor.fetchone()
-    
-    if not row or row['username'] != session['username'] or not row['zip_filename']:
-        conn.close()
-        return "Batch job files not found or still processing.", 404
-        
-    zip_path = os.path.join(BATCH_FOLDER, row['zip_filename'])
-    if not os.path.exists(zip_path):
-        conn.close()
-        return "Compiled ZIP archive could not be located.", 404
-        
-    # log_action omitted in download_batch
-    conn.commit()
-    conn.close()
-    
-    return send_file(zip_path, as_attachment=True, download_name=row['zip_filename'])
+    with get_db_connection() as conn:
+        with conn.cursor() as cursor:
+            row = find_batch_job(cursor, job_id)
+        if not row or not row["zip_filename"] or row["status"] != "Completed":
+            return "Batch job files not found or still processing.", 404
+
+        if row["summary"] is None:
+            zip_path = os.path.join(BATCH_FOLDER, row["zip_filename"])
+            if os.path.isfile(zip_path):
+                return send_file(zip_path, as_attachment=True, download_name=row["zip_filename"])
+            return redirect(url_for("dashboard", batch_expired=1, _anchor="tab-batch"))
+
+        archive = SpooledTemporaryFile(max_size=2 * 1024 * 1024)
+        try:
+            with conn.cursor(pymysql.cursors.SSCursor) as cursor:
+                cursor.execute(
+                    "SELECT payload FROM batch_result_parts WHERE job_id = %s ORDER BY part_number",
+                    (job_id,),
+                )
+                for (payload,) in cursor:
+                    archive.write(payload)
+            if archive.tell() == 0:
+                archive.close()
+                return redirect(url_for("dashboard", batch_expired=1, _anchor="tab-batch"))
+            archive.seek(0)
+            return send_file(archive, as_attachment=True, download_name=row["zip_filename"])
+        except Exception:
+            archive.close()
+            raise
+
 
 @app.route('/download-file/<filename>', methods=['GET'])
 @login_required
