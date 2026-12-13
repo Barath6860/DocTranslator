@@ -2,6 +2,7 @@
 .env.*
 !.env.example
 uploads/
+/database.db
 __pycache__/
 *.py[cod]
 .pytest_cache/

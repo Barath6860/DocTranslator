@@ -1,4 +1,0 @@
-El empleado John Doe tiene un salario actual de $120,000 per annum.
-Su correo electrónico de contacto principal es john.doe@company.com y su teléfono es 555-123-4567.
-Mr. Miller revisa los archivos de cumplimiento corporativo de los empleados con números de identificación como 123-45-6789.
-Ejecute esta auditoría en nuestras tuberías de inmediato.
