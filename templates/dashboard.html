@@ -584,7 +584,7 @@
           <div class="col-md-4">
             <label class="form-label font-bold small text-muted">Translation Engine</label>
             <select name="engine" class="form-select">
-              <option value="google" selected>Google Cloud API</option>
+              <option value="{{ translation_engine }}" selected>{{ translation_engine_label }}</option>
             </select>
           </div>
           <div class="col-md-4">
@@ -723,7 +723,7 @@
             <div class="col-6">
               <label class="form-label font-bold small mb-1">Engine</label>
               <select class="form-select form-select-sm" id="batchEngine">
-                <option value="google">Google Cloud API</option>
+                <option value="{{ translation_engine }}">{{ translation_engine_label }}</option>
               </select>
             </div>
           </div>
@@ -793,7 +793,7 @@
               <div class="col-6 col-md-4">
                 <div class="p-2 border rounded text-center" style="background:#f8fafc;">
                   <div class="text-muted small" style="font-size:10px;">Engine Used</div>
-                  <div class="font-bold fs-6 mt-1 text-uppercase text-truncate" id="summaryEngine">Google</div>
+                  <div class="font-bold fs-6 mt-1 text-uppercase text-truncate" id="summaryEngine">{{ translation_engine_label }}</div>
                 </div>
               </div>
             </div>
@@ -1167,7 +1167,7 @@
         <div class="mb-3">
           <label class="form-label small font-bold">Default System Translation Engine</label>
           <select name="global_engine" class="form-select">
-            <option value="google" selected>Google Cloud API</option>
+            <option value="{{ translation_engine }}" selected>{{ translation_engine_label }}</option>
           </select>
           <div class="form-text small" style="font-size:10px;">Selects default engine when new users translate files or raw text.</div>
         </div>
@@ -1186,7 +1186,7 @@
           <table class="table table-bordered table-sm small mb-0">
             <thead class="table-light"><tr><th>Engine</th><th>Cost per M Chars</th></tr></thead>
             <tbody>
-              <tr><td>Google Translate API</td><td>$20.00 / Million characters</td></tr>
+              <tr><td>{{ translation_engine_label }}</td><td>{{ '$0.00' if translation_engine == 'offline' else '$20.00' }} / Million characters</td></tr>
             </tbody>
           </table>
         </div>
@@ -1215,7 +1215,7 @@
           </thead>
           <tbody id="apiConnectionStatusBody">
             <tr>
-              <td>Google Cloud API</td>
+              <td>{{ translation_engine_label }}</td>
               <td><span class="badge bg-secondary">Not Tested</span></td>
               <td class="text-muted small">-</td>
             </tr>
@@ -2095,7 +2095,7 @@
             failed_files: statusData.failed_files || 0,
             empty_files: statusData.empty_files || 0,
             duration_seconds: statusData.duration_seconds || 0,
-            engine: statusData.summary ? statusData.summary.engine : 'google',
+            engine: statusData.summary ? statusData.summary.engine : {{ translation_engine_label | tojson }},
             job_id: jobId,
             zip_filename: statusData.zip_filename
           };
@@ -2128,7 +2128,7 @@
     btn.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span> Diagnosing...';
     
     const engines = [
-      { id: 'google', name: 'Google Cloud API' }
+      { id: {{ translation_engine | tojson }}, name: {{ translation_engine_label | tojson }} }
     ];
     
     body.innerHTML = engines.map(eng => `

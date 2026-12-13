@@ -26,6 +26,9 @@ from services.audit_service import log_action, get_audit_logs, export_audit_csv,
 from services.glossary import get_glossary_rules
 
 app = Flask(__name__)
+TRANSLATION_ENGINE = "offline" if os.environ.get("OFFLINE_TRANSLATION_MODELS") else "google"
+app.jinja_env.globals["translation_engine"] = TRANSLATION_ENGINE
+app.jinja_env.globals["translation_engine_label"] = get_engine_display_name(TRANSLATION_ENGINE)
 
 # Placeholder stubs for removed services
 
@@ -1570,7 +1573,7 @@ def upload():
     direction = request.form.get('direction', 'en-es')
     badge_text = "English → Spanish" if direction == 'en-es' else "Spanish → English"
     total_words = 0
-    selected_engine = 'google'
+    selected_engine = TRANSLATION_ENGINE
     department = session.get('department', 'Engineering')
     confidence_score = None
 
@@ -1635,7 +1638,7 @@ def dashboard():
     cursor = conn.cursor()
     
     # Default engine
-    user_engine = 'google'
+    user_engine = TRANSLATION_ENGINE
     
     error = None
     translated = ""
@@ -1650,7 +1653,7 @@ def dashboard():
     # 1. Single Translation Form Handler (POST)
     if request.method == 'POST' and 'direction' in request.form:
         direction = request.form.get('direction')
-        selected_engine = request.form.get('engine', user_engine)
+        selected_engine = user_engine if user_engine == 'offline' else request.form.get('engine', user_engine)
         glossary_rules = get_glossary_rules(conn, direction)
         
         # Parse optional custom words to mask
@@ -1874,7 +1877,7 @@ def translate_batch():
     role = session.get('role', 'staff')
     department = session.get('department', 'Engineering')
     direction = request.form.get('direction', 'eng-spa')
-    engine = request.form.get('engine', 'google')
+    engine = TRANSLATION_ENGINE if TRANSLATION_ENGINE == 'offline' else request.form.get('engine', TRANSLATION_ENGINE)
     
     # Parse optional custom words to mask
     custom_words_raw = request.form.get('custom_mask_words', '').strip()
@@ -2350,19 +2353,14 @@ def settings_update():
 @app.route('/settings/check-connections', methods=['GET'])
 @login_required
 def check_connections():
-    """Run API connection diagnostics for configured translation engines."""
-    result = {}
-    # Test Google Cloud Translation API
+    """Run a known translation through the configured engine."""
     try:
-        from services.translatorr import translate_text
-        test_result = translate_text("Hello", 'eng-spa', 'google', 'default', glossary_rules=[])
-        if test_result and isinstance(test_result, str) and len(test_result) > 0:
-            result['google'] = {'status': 'Active', 'error': None}
-        else:
-            result['google'] = {'status': 'Failed', 'error': 'Empty response from Google API'}
+        translated, *_ = translate_text("Hello", 'eng-spa', TRANSLATION_ENGINE, 'default', glossary_rules=[])
+        if translated.strip().casefold().strip(".!") != "hola":
+            return jsonify({TRANSLATION_ENGINE: {'status': 'Failed', 'error': 'Unexpected sample translation'}})
     except Exception as e:
-        result['google'] = {'status': 'Failed', 'error': str(e)}
-    return jsonify(result)
+        return jsonify({TRANSLATION_ENGINE: {'status': 'Failed', 'error': str(e)}})
+    return jsonify({TRANSLATION_ENGINE: {'status': 'Active', 'error': None}})
 
 
 @app.route('/settings/app', methods=['GET', 'POST'])

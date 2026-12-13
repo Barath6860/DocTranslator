@@ -6,6 +6,7 @@ Provides text translation, PII masking, and engine display helpers.
 import re
 import os
 from services.glossary import apply_glossary_rules
+from services.offline_translation import translate_offline
 from deep_translator import GoogleTranslator
 
 # Load spaCy NER model safely for automatic brand/org/product detection
@@ -196,6 +197,8 @@ def real_translate_engine(text, direction, engine='google'):
     Raises an exception on failure so errors are visible rather than silently
     falling back to the limited mock engine.
     """
+    if engine == 'offline':
+        return translate_offline(text, direction)
     if engine == 'google':
         return real_google_translate(text, direction)
     else:
@@ -314,7 +317,8 @@ def translate_text(text, direction, engine='google', department='default', gloss
 def get_engine_display_name(engine_key):
     """Return a user-friendly name for an engine identifier."""
     mapping = {
-        'google': 'Google Cloud Translation'
+        'google': 'Google Cloud Translation',
+        'offline': 'Offline translation',
     }
     return mapping.get(engine_key, engine_key.title())
 
